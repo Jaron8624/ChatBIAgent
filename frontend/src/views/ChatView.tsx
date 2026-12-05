@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { api, getApiContext, streamChat, type StreamEvent } from '../lib/api'
+import Markdown from 'react-markdown'
+import remarkGfm from 'remark-gfm'
 import * as echarts from 'echarts'
 import { TraceTimeline as TraceView } from '../components/TraceTimeline'
 import type { TraceSpan } from '../lib/traceTimeline'
@@ -39,19 +41,10 @@ interface SessionResumePayload {
 }
 
 const HELP_CARDS = [
-  { title: '趋势分析', quote: '最近三个月各品类的销售额是多少？' },
-  { title: '对比分析', quote: '11月和2月的订单量对比，为什么差异这么大？' },
-  { title: '根因分析', quote: '家具类目差评率为什么比其他品类高？' },
-  { title: '跨库对比', quote: '各州订单量 vs Chinook 各国销售额，帮我对比两个数据集' },
+  { title: '查订单量', quote: '查询 Olist 订单总数' },
+  { title: '按州排名', quote: '查询 Olist 销售额最高的三个州' },
+  { title: '看月度趋势', quote: '查询 Olist 2026 年上半年各月订单量，并画图' },
 ]
-
-function greeting() {
-  const h = new Date().getHours()
-  if (h < 6) return '夜深了'
-  if (h < 12) return '上午好'
-  if (h < 18) return '下午好'
-  return '晚上好'
-}
 
 /** 实时节点进度条 */
 function NodeProgress({ nodes }: { nodes: { node: string; status: 'start' | 'complete' | 'error'; latencyMs?: number }[] }) {
@@ -120,9 +113,11 @@ function ChartView({ option }: { option: Record<string, unknown> }) {
     }
     chartInstance.current.setOption(option, true)
 
-    const handleResize = () => chartInstance.current?.resize()
-    window.addEventListener('resize', handleResize)
-    return () => window.removeEventListener('resize', handleResize)
+    const observer = new ResizeObserver(() => {
+      if (chartRef.current?.clientWidth) chartInstance.current?.resize()
+    })
+    observer.observe(chartRef.current)
+    return () => observer.disconnect()
   }, [option])
 
   useEffect(() => {
@@ -237,7 +232,7 @@ function ReactTrace({ meta }: { meta: ReactMeta }) {
 function MessageBubble({ msg, onFeedback }: { msg: ChatMsg; onFeedback?: (satisfied: boolean) => void }) {
   const isUser = msg.role === 'user'
   return (
-    <div style={{ display: 'flex', gap: 12, marginBottom: 20 }}>
+    <article className={`chat-message ${isUser ? 'user-message' : 'agent-message'}`}>
       {/* 头像 — 纯色无渐变 */}
       <div
         style={{
@@ -254,7 +249,7 @@ function MessageBubble({ msg, onFeedback }: { msg: ChatMsg; onFeedback?: (satisf
           background: isUser ? '#8a8a8a' : 'var(--accent)',
         }}
       >
-        {isUser ? 'U' : 'E'}
+        {isUser ? '你' : 'N'}
       </div>
       <div style={{ flex: 1, minWidth: 0 }}>
         {/* 头部信息行 */}
@@ -279,22 +274,9 @@ function MessageBubble({ msg, onFeedback }: { msg: ChatMsg; onFeedback?: (satisf
           )}
         </div>
 
-        {/* 消息内容 — 白色背景浅灰边框 */}
-        <div
-          style={{
-            background: '#fff',
-            border: '1px solid var(--border)',
-            borderRadius: 6,
-            padding: '12px 14px',
-            fontSize: 13.5,
-            lineHeight: 1.7,
-            color: 'var(--text-0)',
-            whiteSpace: 'pre-wrap',
-            wordBreak: 'break-word',
-          }}
-        >
-          {msg.content || (msg.streaming ? '▍' : '')}
-          {msg.streaming && msg.content && <span className="blink">▍</span>}
+        <div className="message-content" aria-busy={msg.streaming || undefined}>
+          {isUser ? <p>{msg.content}</p> : <Markdown remarkPlugins={[remarkGfm]} disallowedElements={['img']}>{msg.chartOption ? msg.content.replace(/\x60{3}chart\s*[\s\S]*?(?:\x60{3}|$)/gi, '').trim() : msg.content}</Markdown>}
+          {msg.streaming && !msg.content && <span role="status">正在处理问题…</span>}
         </div>
 
         {msg.reactMeta && <ReactTrace meta={msg.reactMeta} />}
@@ -335,7 +317,7 @@ function MessageBubble({ msg, onFeedback }: { msg: ChatMsg; onFeedback?: (satisf
           </div>
         )}
       </div>
-    </div>
+    </article>
   )
 }
 
@@ -357,8 +339,9 @@ export default function ChatView({
     initialSession?.session_id || localStorage.getItem('nexusmind.activeSessionId') || `web-${Date.now()}`,
   )
   const [kbList, setKbList] = useState<{ knowledge_bases: { knowledge_base_id: string }[] } | null>(null)
-  const [kbId, setKbId] = useState('默认知识库')
+  const [kbId, setKbId] = useState('')
   const bottomRef = useRef<HTMLDivElement>(null)
+  const didRestore = useRef(false)
   const abortRef = useRef<AbortController | null>(null)
 
   useEffect(() => {
@@ -368,17 +351,20 @@ export default function ChatView({
       )
       .then((r) => {
         setKbList(r)
-        if (r.knowledge_bases?.length) setKbId(r.knowledge_bases[0].knowledge_base_id)
       })
       .catch(() => {})
   }, [])
+
+  useEffect(() => () => abortRef.current?.abort(), [])
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [messages])
 
   useEffect(() => {
+    if (didRestore.current) return
     if (initialSession) {
+      didRestore.current = true
       setSessionId(initialSession.session_id)
       setMessages(
         initialSession.messages
@@ -389,12 +375,13 @@ export default function ChatView({
       onInitialSessionLoaded?.()
       return
     }
-    if (busy || sessionId.startsWith('web-')) return
+    if (busy || !localStorage.getItem('nexusmind.activeSessionId')) return
     let current = true
     api
       .post<SessionResumePayload>('/session/resume', { session_id: sessionId })
       .then((session) => {
         if (!current) return
+        didRestore.current = true
         setMessages(
           session.messages
             .filter((message) => message.role === 'user' || message.role === 'assistant')
@@ -415,6 +402,7 @@ export default function ChatView({
   const send = async (text?: string) => {
     const query = (text ?? input).trim()
     if (!query || busy) return
+    didRestore.current = true
     setInput('')
     setBusy(true)
 
@@ -428,10 +416,8 @@ export default function ChatView({
     let intent = ''
     let confidence = 0
     let latency = 0
-    let lastMcp: string[] = []
-    let lastRag = ''
-    let finalRequiresHuman = false
-    let finalReact: ReactMeta | undefined = undefined
+    let finished = false
+    let reportedError = false
     let traceSpans: TraceSpan[] = []
     let flushTimer: ReturnType<typeof setTimeout> | null = null
     const progressNodes: ChatMsg['progressNodes'] = []
@@ -444,7 +430,7 @@ export default function ChatView({
           query,
           user_id: getApiContext().userId,
           session_id: sessionId,
-          knowledge_base_id: kbId,
+          knowledge_base_id: kbId || undefined,
           messages: history,
         },
         (evt: StreamEvent) => {
@@ -499,28 +485,28 @@ export default function ChatView({
           if (evt.type === 'trace' && evt.spans) {
             traceSpans = (evt.spans as unknown) as TraceSpan[]
           }
-          if (evt.type === 'session' && evt.session_id) {
-            setSessionId(evt.session_id)
-            localStorage.setItem('nexusmind.activeSessionId', evt.session_id)
-          }
+
           if (evt.type === 'finished') {
+            finished = true
             latency = evt.latency_ms || 0
-            if (evt.session_id) {
+            if (evt.session_id && !reportedError) {
               setSessionId(evt.session_id)
               localStorage.setItem('nexusmind.activeSessionId', evt.session_id)
             }
           }
           if (evt.type === 'error') {
+            reportedError = true
             answer += `\n❌ ${evt.content || '未知错误'}`
           }
         },
         abortController.signal,
       )
+      if (!finished && !reportedError) throw new Error('连接提前断开，请重试。')
     } catch (e) {
       if ((e as Error).name === 'AbortError') {
-        // 用户主动取消，不追加错误信息
+        answer = answer ? answer + '\n\n已停止接收。' : '已停止接收。'
       } else {
-        answer = `❌ 请求失败：${(e as Error).message}`
+        answer += `\n\n请求失败：${(e as Error).message}`
       }
     }
 
@@ -539,259 +525,79 @@ export default function ChatView({
         intent,
         confidence,
         latencyMs: latency,
-        requiresHuman: finalRequiresHuman,
-        reactMeta: finalReact,
-        mcpResults: lastMcp,
-        ragResult: lastRag,
         traceSpans,
         progressNodes: [...progressNodes],
       }
       return copy
     })
 
+    abortRef.current = null
     setBusy(false)
   }
 
+  const [feedbackError, setFeedbackError] = useState('')
   const feedback = async (idx: number, satisfied: boolean) => {
-    setMessages((prev) => {
-      const copy = [...prev]
-      copy[idx] = { ...copy[idx], feedback: satisfied ? 'up' : 'down' }
-      return copy
-    })
+    setFeedbackError('')
     try {
       await api.post('/monitor/feedback', { session_id: sessionId, satisfied })
+      setMessages((previous) => previous.map((message, index) =>
+        index === idx ? { ...message, feedback: satisfied ? 'up' : 'down' } : message))
     } catch {
-      /* ignore */
+      setFeedbackError('反馈提交失败，请稍后重试。')
     }
   }
 
-  // ======== AIDE 风格输入卡片（空态/非空态共用） ========
-  const inputCard = (
-    <div
-      style={{
-        width: '100%',
-        maxWidth: 780,
-        margin: '0 auto',
-        background: '#fff',
-        border: '1px solid var(--border)',
-        borderRadius: 14,
-        boxShadow: '0 2px 12px rgba(0,0,0,0.06)',
-        overflow: 'hidden',
-      }}
-    >
-      <textarea
-        style={{
-          width: '100%',
-          border: 'none',
-          outline: 'none',
-          resize: 'none',
-          padding: '16px 18px 8px',
-          fontSize: 14,
-          lineHeight: 1.6,
-          minHeight: 56,
-          maxHeight: 160,
-          fontFamily: 'var(--sans)',
-          color: 'var(--text-0)',
-          background: 'transparent',
-        }}
-        placeholder="请提出问题或需求，⇧+⏎ 换行，⏎ 发送"
-        value={input}
-        onChange={(e) => setInput(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' && !e.shiftKey) {
-            e.preventDefault()
-            send()
+  const composer = (
+    <form className="chat-composer" onSubmit={(event) => { event.preventDefault(); void send() }}>
+      <textarea aria-label="输入问题" placeholder="输入一个业务问题…" rows={2}
+        value={input} onChange={(event) => setInput(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+            event.preventDefault()
+            void send()
           }
-        }}
-      />
-      {/* 工具条 */}
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: 10,
-          padding: '8px 14px 12px',
-        }}
-      >
-        {/* 新会话 */}
-        <button
-          className="btn"
-          title="新会话"
-          style={{
-            padding: '4px 10px',
-            fontSize: 14,
-            background: '#fff',
-            border: '1px solid var(--border)',
-            borderRadius: 8,
-          }}
-          onClick={() => {
-            abortRef.current?.abort()
-            abortRef.current = null
-            setMessages([])
-            setSessionId(`web-${Date.now()}`)
-            localStorage.removeItem('nexusmind.activeSessionId')
-            setBusy(false)
-          }}
-        >
-          ＋
-        </button>
-        {/* 知识库选择 */}
-        <select
-          className="select"
-          title="知识库"
-          style={{ padding: '4px 8px', fontSize: 12, background: '#fff', border: '1px solid var(--border)', borderRadius: 8 }}
-          value={kbId}
-          onChange={(e) => setKbId(e.target.value)}
-        >
-          <option value="默认知识库">默认知识库</option>
-          {kbList?.knowledge_bases?.map((kb) => (
-            <option key={kb.knowledge_base_id} value={kb.knowledge_base_id}>
-              {kb.knowledge_base_id}
-            </option>
-          ))}
+        }} />
+      <div className="composer-actions">
+        <select title="知识库" aria-label="知识库" value={kbId} onChange={(event) => setKbId(event.target.value)}>
+          <option value="">使用业务域默认知识库</option>
+          {[...new Set((kbList?.knowledge_bases ?? []).map((item) => item.knowledge_base_id))].map((id) =>
+            <option key={id} value={id}>{id}</option>
+          )}
         </select>
-        {/* Agent 标识 + 连接状态 */}
-        <span style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, fontWeight: 600, color: 'var(--text-0)' }}>
-          <span
-            style={{
-              width: 18,
-              height: 18,
-              borderRadius: 5,
-              background: 'linear-gradient(135deg, var(--accent) 0%, var(--purple) 100%)',
-              color: '#fff',
-              fontSize: 11,
-              fontWeight: 700,
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-            }}
-          >
-            N
-          </span>
-          NexusMind
-          <span
-            style={{
-              width: 7,
-              height: 7,
-              borderRadius: '50%',
-              background: 'var(--green)',
-              display: 'inline-block',
-            }}
-          />
-        </span>
-        <span style={{ flex: 1 }} />
-        {/* 发送 */}
-        <button
-          title="发送"
-          disabled={busy || !input.trim()}
-          onClick={() => send()}
-          style={{
-            width: 32,
-            height: 32,
-            borderRadius: 8,
-            border: 'none',
-            background: busy || !input.trim() ? 'var(--bg-3)' : 'var(--text-0)',
-            color: busy || !input.trim() ? 'var(--text-2)' : '#fff',
-            fontSize: 16,
-            cursor: busy || !input.trim() ? 'not-allowed' : 'pointer',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-          }}
-        >
-          ↑
-        </button>
+        {busy
+          ? <button type="button" className="composer-send" onClick={() => abortRef.current?.abort()}>停止</button>
+          : <button type="submit" className="composer-send" disabled={!input.trim()}>发送 <span aria-hidden="true">↑</span></button>}
       </div>
-    </div>
+    </form>
   )
 
-  // ======== 空态：AIDE 首页 ========
-  if (messages.length === 0) {
-    return (
-      <div
-        style={{
-          flex: 1,
-          display: 'flex',
-          flexDirection: 'column',
-          alignItems: 'center',
-          justifyContent: 'center',
-          padding: '0 24px',
-          background: '#fff',
-          minHeight: 0,
-          overflowY: 'auto',
-        }}
-      >
-        <div style={{ fontSize: 30, fontWeight: 500, color: 'var(--text-0)', marginBottom: 36, letterSpacing: 0.5 }}>
-          {greeting()}，需要我做什么吗？
-        </div>
-        {inputCard}
-        {/* 我可以帮你 */}
-        <div style={{ width: '100%', maxWidth: 780, margin: '28px auto 0' }}>
-          <div style={{ display: 'flex', alignItems: 'center', marginBottom: 12 }}>
-            <span style={{ fontSize: 12.5, color: 'var(--text-2)' }}>我可以帮你</span>
-            <span style={{ flex: 1 }} />
-            <span style={{ fontSize: 12, color: 'var(--text-2)', letterSpacing: 2 }}>‹ ›</span>
-          </div>
-          <div style={{ display: 'flex', gap: 12 }}>
-            {HELP_CARDS.map((c) => (
-              <div
-                key={c.title}
-                onClick={() => send(c.quote)}
-                style={{
-                  flex: 1,
-                  minWidth: 0,
-                  background: '#fff',
-                  border: '1px solid var(--border)',
-                  borderRadius: 10,
-                  padding: '12px 14px',
-                  cursor: 'pointer',
-                  transition: 'border-color 0.12s, box-shadow 0.12s',
-                }}
-                onMouseEnter={(e) => {
-                  e.currentTarget.style.borderColor = 'var(--border-light)'
-                  e.currentTarget.style.boxShadow = '0 2px 8px rgba(0,0,0,0.05)'
-                }}
-                onMouseLeave={(e) => {
-                  e.currentTarget.style.borderColor = 'var(--border)'
-                  e.currentTarget.style.boxShadow = 'none'
-                }}
-              >
-                <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-0)', marginBottom: 6 }}>
-                  {c.title}
-                </div>
-                <div
-                  style={{
-                    fontSize: 12,
-                    color: 'var(--text-2)',
-                    lineHeight: 1.5,
-                    display: '-webkit-box',
-                    WebkitLineClamp: 2,
-                    WebkitBoxOrient: 'vertical',
-                    overflow: 'hidden',
-                  }}
-                >
-                  “{c.quote}
-                </div>
-              </div>
-            ))}
-          </div>
+  if (!messages.length) return (
+    <section className="chat-empty">
+      <div className="chat-welcome">
+        <div className="welcome-mark" aria-hidden="true">N</div>
+        <h1>你想了解哪些数据？</h1>
+        <p>查询业务数据、分析趋势，或结合知识库核对业务规定。</p>
+        {composer}
+        <div className="chat-starters" aria-label="示例问题">
+          {HELP_CARDS.map((card) => <button key={card.title} type="button" onClick={() => setInput(card.quote)}>
+            <strong>{card.title}</strong><span>{card.quote}</span>
+          </button>)}
         </div>
       </div>
-    )
-  }
+    </section>
+  )
 
-  // ======== 非空态：消息列表 + 底部输入卡片 ========
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', background: '#fff' }}>
-      <div style={{ flex: 1, overflowY: 'auto', minHeight: 0, padding: '20px 24px' }}>
-        <div style={{ maxWidth: 860, margin: '0 auto' }}>
-          {messages.map((m, i) => (
-            <MessageBubble key={i} msg={m} onFeedback={(sat) => feedback(i, sat)} />
+    <section className="chat-thread">
+      <div className="chat-scroll">
+        <div className="chat-transcript" aria-label="对话记录">
+          {messages.map((message, index) => (
+            <MessageBubble key={index} msg={message} onFeedback={(satisfied) => void feedback(index, satisfied)} />
           ))}
           <div ref={bottomRef} />
         </div>
       </div>
-      <div style={{ padding: '0 24px 18px' }}>{inputCard}</div>
-    </div>
+      <div className="chat-dock">{feedbackError && <p role="alert">{feedbackError}</p>}{composer}</div>
+    </section>
   )
 }

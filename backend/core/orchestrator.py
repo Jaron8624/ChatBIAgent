@@ -778,6 +778,11 @@ class Orchestrator:
         await self._emit(session_id, "node_start", {"node": "supervisor"})
         start = time.time()
         effective = state.get("rewritten_query") or query
+        if plan_only(query):
+            elapsed = (time.time() - start) * 1000
+            await self._emit(session_id, "intent", {"intent": "complex_task", "confidence": 1.0})
+            await self._emit(session_id, "node_complete", {"node": "supervisor", "latency_ms": elapsed})
+            return {"intent": "complex_task", "intent_confidence": 1.0}
         if enabled('ORCHESTRATOR_FAST_COUNT') and scalar_count_request(effective):
             from chatbi.text2sql_pipeline import SemanticCompilerRouter
             from infra.async_io import run_blocking
@@ -1578,7 +1583,7 @@ class Orchestrator:
 
         query = state.get('rewritten_query') or state.get('query','')
         task = describe_task(query)
-        describe_only = plan_only(query)
+        describe_only = plan_only(state.get('query')) or plan_only(query)
         if describe_only:
             return 'plan'
         if len(task.steps)>1 and intent not in {'greeting','chitchat','safety_review'}:
@@ -1632,9 +1637,8 @@ class Orchestrator:
 
     @staticmethod
     def _plan_decision(state):
-        import re
         query=state.get('query','')
-        if plan_only(query):
+        if plan_only(query) or plan_only(state.get('rewritten_query')):
             return 'describe'
         if state.get('intent')=='complex_task' or requires_loop(query):
             return 'execute'

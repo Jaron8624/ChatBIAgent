@@ -58,6 +58,8 @@ export default function App() {
   const [role, setRole] = useState(getApiContext().role)
   const [userId, setUserId] = useState(getApiContext().userId)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [sidebarOpen, setSidebarOpen] = useState(false)
+  const [sessionFilter, setSessionFilter] = useState('')
   const [globalSearch, setGlobalSearch] = useState('')
   const searchRef = useRef<HTMLInputElement>(null)
 
@@ -65,7 +67,7 @@ export default function App() {
     let alive = true
     const probe = async () => {
       try {
-        await api.get<{ tools: unknown[] }>('/mcp/tools')
+        await api.get<{ status: string }>('/health/ready')
         if (alive) setConnected('ok')
       } catch {
         if (alive) setConnected('bad')
@@ -96,6 +98,7 @@ export default function App() {
     localStorage.removeItem('nexusmind.activeSessionId')
     setChatResetKey((k) => k + 1)
     setView('chat')
+    setSidebarOpen(false)
   }
 
   const continueSession = (session: {
@@ -110,64 +113,41 @@ export default function App() {
   const goSearch = () => {
     if (globalSearch.trim()) {
       setView('sessions')
-      setGlobalSearch('')
+      setSessionFilter(globalSearch.trim())
     }
   }
 
+  const navigate = (next: ViewId) => {
+    if (next === 'sessions') setSessionFilter('')
+    setView(next)
+    setSidebarOpen(false)
+  }
+
+  const navButton = (id: ViewId, label: string) => (
+    <button type="button" key={id} className={`nav-item ${view === id ? 'active' : ''}`}
+      aria-current={view === id ? 'page' : undefined} onClick={() => navigate(id)}>
+      {label}
+    </button>
+  )
+
   return (
     <div className="app-shell">
-      {/* ======== 侧边栏（AIDE 风格） ======== */}
-      <aside className="sidebar">
-        <div className="sidebar-logo" style={{ borderBottom: 'none', paddingBottom: 8 }}>
-          <div className="logo-mark">N</div>
-          <div className="title" style={{ fontWeight: 700 }}>NexusMind</div>
+      {sidebarOpen && <button type="button" className="sidebar-backdrop" aria-label="关闭导航" onClick={() => setSidebarOpen(false)} />}
+      <aside className={`sidebar ${sidebarOpen ? 'sidebar-open' : ''}`}>
+        <div className="sidebar-logo">
+          <div className="logo-mark" aria-hidden="true">N</div>
+          <div><div className="title">NexusMind</div><div className="subtitle">数据分析工作台</div></div>
         </div>
-
-        <nav className="sidebar-nav" style={{ paddingTop: 4 }}>
-          {/* 主操作 */}
-          <div className={`nav-item ${view === 'chat' && chatResetKey >= 0 ? '' : ''}`} onClick={newChat}>
-            <span className="icon">✎</span>
-            <span>新会话</span>
-          </div>
-          <div className={`nav-item ${view === 'sessions' ? 'active' : ''}`} onClick={() => setView('sessions')}>
-            <span className="icon">🔍</span>
-            <span>搜索会话</span>
-          </div>
-          <div className={`nav-item ${view === 'knowledge' ? 'active' : ''}`} onClick={() => setView('knowledge')}>
-            <span className="icon">📖</span>
-            <span>知识库</span>
-          </div>
-          <div className={`nav-item ${view === 'skills' ? 'active' : ''}`} onClick={() => setView('skills')}>
-            <span className="icon">👥</span>
-            <span>专家 · Skills · MCP</span>
-            <span className="badge" style={{ background: 'rgba(124,58,237,0.12)', color: 'var(--purple)', borderColor: 'rgba(124,58,237,0.3)' }}>new</span>
-          </div>
-
-          {/* 控制台 */}
-          <div className="nav-group-label">控制台</div>
-          {CONSOLE_NAV.map((item) => (
-            <div
-              key={item.id}
-              className={`nav-item ${view === item.id ? 'active' : ''}`}
-              onClick={() => setView(item.id)}
-            >
-              <span className="icon">{item.icon}</span>
-              <span>{item.label}</span>
-            </div>
-          ))}
-
-          {/* 会话 */}
-          <div className="nav-group-label">会话</div>
-          <div
-            className={`nav-item ${view === 'chat' ? 'active' : ''}`}
-            onClick={() => setView('chat')}
-          >
-            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              新的会话
-            </span>
-          </div>
+        <nav className="sidebar-nav" aria-label="工作台导航">
+          <button type="button" className="nav-item primary-nav" onClick={newChat}><span aria-hidden="true">＋</span> 新会话</button>
+          <div className="nav-group-label">工作区</div>
+          {navButton('chat', '当前对话')}
+          {navButton('sessions', '会话')}
+          {navButton('knowledge', '知识库')}
+          {navButton('skills', 'Skills')}
+          <div className="nav-group-label">管理与观测</div>
+          {CONSOLE_NAV.map(({ id, label }) => navButton(id, label))}
         </nav>
-
         {/* 设置 */}
         <div className="sidebar-footer">
           <div
@@ -221,72 +201,28 @@ export default function App() {
 
       {/* ======== 主区域 ======== */}
       <main className="main-area">
-        <div className="topbar" style={{ justifyContent: 'center', position: 'relative' }}>
-          {/* 非对话页时左上角显示标题 */}
-          {view !== 'chat' && (
-            <span style={{ position: 'absolute', left: 20, fontSize: 14, fontWeight: 600 }}>
-              {VIEW_TITLE[view]}
-            </span>
-          )}
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: 8,
-              background: '#fff',
-              border: '1px solid var(--border)',
-              borderRadius: 8,
-              padding: '6px 12px',
-              width: 420,
-              maxWidth: '46%',
-              color: 'var(--text-2)',
-            }}
-          >
-            <span style={{ fontSize: 13 }}>🔍</span>
-            <input
-              ref={searchRef}
-              value={globalSearch}
-              onChange={(e) => setGlobalSearch(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && goSearch()}
-              placeholder="全域搜索数据资产、会话记录、工具…"
-              style={{
-                flex: 1,
-                border: 'none',
-                outline: 'none',
-                fontSize: 12.5,
-                background: 'transparent',
-                color: 'var(--text-0)',
-              }}
-            />
-            <span
-              style={{
-                fontSize: 10.5,
-                border: '1px solid var(--border-light)',
-                borderRadius: 4,
-                padding: '1px 5px',
-                color: 'var(--text-2)',
-                flexShrink: 0,
-              }}
-            >
-              ⌘K
-            </span>
+        <header className="topbar">
+          <button type="button" className="btn mobile-menu" aria-label="打开导航" aria-expanded={sidebarOpen} onClick={() => setSidebarOpen(!sidebarOpen)}>☰</button>
+          <span className="view-title">{VIEW_TITLE[view]}</span>
+          <div className="spacer" />
+          <form className="session-search" role="search" onSubmit={(event) => { event.preventDefault(); goSearch() }}>
+            <input ref={searchRef} aria-label="搜索会话" placeholder="搜索会话" value={globalSearch} onChange={(event) => setGlobalSearch(event.target.value)} />
+            <kbd>Ctrl K</kbd>
+          </form>
+          <div className="conn-dot" role="status"><span className={`dot ${connected}`} />
+            {connected === 'ok' ? '服务在线' : connected === 'bad' ? '服务不可用' : '连接中'}
           </div>
-          {/* 连接状态 */}
-          <div className="conn-dot" style={{ position: 'absolute', right: 20 }}>
-            <span className={`dot ${connected}`} />
-          </div>
-        </div>
-
+        </header>
         <div className="view-container" style={view === 'chat' ? { padding: 0, display: 'flex', flexDirection: 'column' } : undefined}>
-          {view === 'chat' && (
+          <div hidden={view !== 'chat'} className="chat-mount">
             <ChatView
               key={chatResetKey}
               initialSession={restoreSession}
               onInitialSessionLoaded={() => setRestoreSession(null)}
             />
-          )}
+          </div>
           {view === 'overview' && <OverviewView onNavigate={(v) => setView(v as ViewId)} />}
-          {view === 'sessions' && <SessionsView onContinue={continueSession} />}
+          {view === 'sessions' && <SessionsView onContinue={continueSession} filter={sessionFilter} />}
           {view === 'mcp' && <McpView />}
           {view === 'knowledge' && <KnowledgeView />}
           {view === 'eval' && <EvalView />}

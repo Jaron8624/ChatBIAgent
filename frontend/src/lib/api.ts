@@ -74,7 +74,7 @@ export async function streamChat(
     query: string
     user_id: number
     session_id: string
-    knowledge_base_id: string
+    knowledge_base_id?: string
     messages: { role: string; content: string }[]
   },
   onEvent: (evt: StreamEvent) => void,

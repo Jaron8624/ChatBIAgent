@@ -36,6 +36,24 @@ class RoutingTests(unittest.TestCase):
 
 
 class LoopTests(unittest.IsolatedAsyncioTestCase):
+    async def test_plan_only_bypasses_classifier_and_cannot_execute(self):
+        agent = object.__new__(Orchestrator)
+        agent._emit = AsyncMock()
+        agent.intent_recognizer = SimpleNamespace(recognize=AsyncMock())
+        state = {"query": "只要计划，不要执行。核对销售额", "user_id": 1, "rewritten_query": "核对销售额"}
+        state.update(await agent._supervisor_node(state))
+        agent.intent_recognizer.recognize.assert_not_awaited()
+        self.assertEqual(agent._route_decision(state), "plan")
+        self.assertEqual(agent._plan_decision(state), "describe")
+
+    async def test_multiple_actions_are_retried_before_any_tool_executes(self):
+        first = json.dumps(self.action(1)) + "\n" + json.dumps(self.action(2))
+        agent = self.agent(first, self.action(3), {"action": "final", "answer": "done"})
+        execute = AsyncMock(return_value='{"rows":[[1]]}')
+        result = await agent.run("q", [self.tool()], execute)
+        execute.assert_awaited_once_with("query", {"attempt": 3})
+        self.assertEqual(result["answer"], "done")
+
     def agent(self,*decisions):
         agent=object.__new__(ReActAgent)
         agent.model=SimpleNamespace(ainvoke=AsyncMock(side_effect=[SimpleNamespace(content=json.dumps(d) if isinstance(d,dict) else d) for d in decisions]))

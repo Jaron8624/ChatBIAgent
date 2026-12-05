@@ -98,6 +98,14 @@ class ReActAgent:
             content = content[:-3]
         return json.loads(content.strip())
 
+    def _parse_action(self, content: str) -> Dict[str, Any]:
+        if not isinstance(content, str):
+            raise TypeError("ReAct 输出必须为文本")
+        action = self._parse(content)
+        if not isinstance(action, dict) or action.get("action") not in ("tool", "final"):
+            raise ValueError("无效的 ReAct 动作")
+        return action
+
     async def run(
         self,
         query: str,
@@ -196,9 +204,16 @@ class ReActAgent:
                     resp = await self.model.ainvoke([
                         ("system", system), ("human", user_prompt),
                     ])
-                    decision = self._parse(resp.content)
-                    if not isinstance(decision, dict) or decision.get("action") not in {"tool", "final"}:
-                        raise ValueError("无效的 ReAct 动作")
+                    try:
+                        decision = self._parse_action(resp.content)
+                    except (TypeError, ValueError):
+                        # Retry generation before any tool executes. Never select
+                        # one action from an ambiguous multi-action response.
+                        resp = await self.model.ainvoke([
+                            ("system", system),
+                            ("human", user_prompt + "\n上一响应格式无效。只返回一个 JSON 对象，不加说明或第二个动作。"),
+                        ])
+                        decision = self._parse_action(resp.content)
                 except Exception as e:
                     logger.error(f"ReAct 第 {i} 轮解析失败: {e}")
                     # 解析失败：若有观察结果就基于现有信息强制总结

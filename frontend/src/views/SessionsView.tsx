@@ -19,8 +19,10 @@ interface ResumedMsg {
 
 export default function SessionsView({
   onContinue,
+  filter = '',
 }: {
   onContinue: (session: { session_id: string; messages: ResumedMsg[] }) => void
+  filter?: string
 }) {
   const [sessions, setSessions] = useState<SessionItem[] | null>(null)
   const [error, setError] = useState('')
@@ -81,22 +83,25 @@ export default function SessionsView({
 
   if (error) return <div className="error-text">加载失败：{error}</div>
   if (!sessions) return <Loading text="加载会话列表" />
+  const keyword = filter.trim().toLocaleLowerCase()
+  const visibleSessions = sessions.filter((session) =>
+    !keyword || [session.session_id, session.summary].some((text) => text?.toLocaleLowerCase().includes(keyword)))
 
   return (
-    <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 1fr', gap: 16, alignItems: 'start' }}>
+    <div className="session-grid">
       <Card
         title="会话列表"
-        hint="PostgreSQL 持久化 · 身份隔离 · 会话恢复"
+        hint={keyword ? `最近 30 条会话中匹配「${filter}」` : '最近 30 条会话'}
         actions={
           <button className="btn small" onClick={load}>
             刷新
           </button>
         }
       >
-        {sessions.length === 0 ? (
-          <Empty text="暂无会话" />
+        {visibleSessions.length === 0 ? (
+          <Empty text={keyword ? '没有匹配的会话' : '暂无会话'} />
         ) : (
-          sessions.map((s) => (
+          visibleSessions.map((s) => (
             <div
               key={s.session_id}
               style={{
