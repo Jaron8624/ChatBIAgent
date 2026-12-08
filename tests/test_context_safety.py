@@ -1,4 +1,5 @@
 import json
+import re
 import os
 import sys
 import tempfile
@@ -66,6 +67,33 @@ class ContextStoreSafetyTests(unittest.TestCase):
             os.utime(path, (old, old))
             self.assertIn("已过期", self.store.read(ref))
             self.assertFalse(path.exists())
+
+    def test_guest_can_page_tool_result_only_within_original_request(self):
+        content = "order review and quantity\n" * 500
+        with context_store.context_identity(0, "tenant-a", "session-1"):
+            preview = ToolResultTruncator().truncate(content, 750)
+            self.assertLessEqual(ToolResultTruncator.estimate_tokens(preview), 750)
+            ref = re.search(r"ctx_[0-9a-f]{20}", preview).group()
+            offset = 0
+            parts = []
+            while offset is not None:
+                page = json.loads(self.store.read(ref, offset=offset))
+                parts.append(page["content"])
+                offset = page["next_offset"]
+            self.assertEqual("".join(parts), content)
+        self.assertFalse(self.store._path(ref).exists())
+        with context_store.context_identity(0, "tenant-a", "session-1"):
+            with self.assertRaises(PermissionError):
+                self.store.read(ref)
+
+    def test_guest_cannot_recall_authenticated_archive_or_use_private_tools(self):
+        with context_store.context_identity(11, "tenant-a", "session-1"):
+            ref = self.store.save("private")
+        with context_store.context_identity(0, "tenant-a", "session-1"):
+            with self.assertRaises(PermissionError):
+                self.store.read(ref)
+            with self.assertRaises(PermissionError):
+                context_store.require_tool_identity()
 
 
 class ContextBudgetTests(unittest.TestCase):

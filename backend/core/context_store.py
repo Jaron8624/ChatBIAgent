@@ -41,11 +41,17 @@ EXPIRE_SECONDS = 7 * 24 * 3600
 
 # 单文件大小上限（字符）；超限拒绝写入，不把截断副本伪装成完整原文。
 MAX_CONTENT_CHARS = 2_000_000
+MAX_GUEST_ARCHIVE_CHARS = 2_000_000
 
 # Only the server sets this identity. It is never accepted from tool arguments.
 _request_identity: ContextVar[Optional[tuple[int, str, str]]] = ContextVar(
     "context_store_identity", default=None
 )
+class _GuestArchive(dict[str, str]):
+    closed = False
+
+
+_guest_archives: ContextVar[Optional[_GuestArchive]] = ContextVar("guest_archives", default=None)
 
 
 @contextmanager
@@ -53,9 +59,15 @@ def context_identity(user_id: int, tenant_id: str, session_id: str):
     if user_id < 0 or not session_id:
         raise ValueError("上下文存档需要有效的用户和会话")
     token = _request_identity.set((user_id, tenant_id or "", session_id))
+    archives = _GuestArchive() if user_id == 0 else None
+    archive_token = _guest_archives.set(archives)
     try:
         yield
     finally:
+        if archives is not None:
+            archives.closed = True
+            archives.clear()
+        _guest_archives.reset(archive_token)
         _request_identity.reset(token)
 
 
@@ -130,14 +142,22 @@ class ContextStore:
     def save(self, content: str, source: str = "unknown", query: str = "") -> str:
         """保存完整内容，返回 ref_id"""
         identity = _request_identity.get()
-        if identity is None or identity[0] <= 0:
+        if identity is None:
             raise PermissionError("缺少可信请求身份，拒绝存档")
-        cipher = _cipher()
         if len(content) > MAX_CONTENT_CHARS:
             raise ValueError("内容超过归档容量上限，拒绝截断原文")
+        ref_id = f"ctx_{uuid.uuid4().hex[:20]}"
+        if identity[0] == 0:
+            archives = _guest_archives.get()
+            if archives is None or archives.closed:
+                raise PermissionError("游客上下文只在当前请求内有效")
+            if len(content) + sum(map(len, archives.values())) > MAX_GUEST_ARCHIVE_CHARS or len(archives) >= 64:
+                raise ValueError("游客请求上下文归档已达容量上限")
+            archives[ref_id] = content
+            return ref_id
+        cipher = _cipher()
         if time.time() - self._last_cleanup > 3600:
             self._cleanup_expired()
-        ref_id = f"ctx_{uuid.uuid4().hex[:20]}"
         record = {
             "ref_id": ref_id,
             "user_id": identity[0],
@@ -184,23 +204,29 @@ class ContextStore:
             raise ValueError("tail_lines 必须在 1 到 200 之间")
         path = self._path(ref_id)
         identity = _request_identity.get()
-        if identity is None or identity[0] <= 0:
+        if identity is None:
             raise PermissionError("缺少可信请求身份，拒绝取回")
-        if not path.exists():
-            return json.dumps(
-                {"error": f"ref_id {ref_id} 不存在或已过期"}, ensure_ascii=False
-            )
-        if time.time() - path.stat().st_mtime > EXPIRE_SECONDS:
-            path.unlink(missing_ok=True)
-            return json.dumps({"error": "引用已过期"}, ensure_ascii=False)
-        try:
-            record = json.loads(_cipher().decrypt(path.read_bytes()).decode("utf-8"))
-        except (InvalidToken, ValueError, UnicodeDecodeError) as exc:
-            logger.warning("上下文存档解密失败: %s", ref_id)
-            raise ValueError("上下文存档无法解密") from exc
-        if (record.get("user_id"), record.get("tenant_id"), record.get("session_id")) != identity:
-            raise PermissionError("无权读取此上下文")
-        content = record["content"]
+        if identity[0] == 0:
+            archives = _guest_archives.get()
+            if archives is None or ref_id not in archives:
+                raise PermissionError("游客引用不属于当前请求")
+            content = archives[ref_id]
+        else:
+            if not path.exists():
+                return json.dumps(
+                    {"error": f"ref_id {ref_id} 不存在或已过期"}, ensure_ascii=False
+                )
+            if time.time() - path.stat().st_mtime > EXPIRE_SECONDS:
+                path.unlink(missing_ok=True)
+                return json.dumps({"error": "引用已过期"}, ensure_ascii=False)
+            try:
+                record = json.loads(_cipher().decrypt(path.read_bytes()).decode("utf-8"))
+            except (InvalidToken, ValueError, UnicodeDecodeError) as exc:
+                logger.warning("上下文存档解密失败: %s", ref_id)
+                raise ValueError("上下文存档无法解密") from exc
+            if (record.get("user_id"), record.get("tenant_id"), record.get("session_id")) != identity:
+                raise PermissionError("无权读取此上下文")
+            content = record["content"]
 
         def page(selected, **metadata):
             # Bounded even for a single multi-megabyte line; callers can page
