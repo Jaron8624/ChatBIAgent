@@ -188,6 +188,7 @@ class HarnessService:
             concurrency=int(os.getenv("HARNESS_CONCURRENCY", "2")),
             project_root=Path(__file__).resolve().parents[2],
             seed=int(os.getenv("HARNESS_SEED", "20260923")),
+            sample_timeout_seconds=float(os.getenv("HARNESS_SAMPLE_TIMEOUT_SECONDS", "240")),
             preflight_checker=PreflightChecker(
                 project_root=Path(__file__).resolve().parents[2],
                 require_usage_metrics=policy.require_usage_metrics,

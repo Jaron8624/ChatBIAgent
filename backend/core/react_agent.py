@@ -146,7 +146,8 @@ class ReActAgent:
                 try:
                     await save_progress(copy.deepcopy({"query": query, "trace": trace,
                         "tool_calls": tool_calls_log, "observation": observation,
-                        "next_iteration": next_iteration}))
+                        "next_iteration": next_iteration, "stagnant": stagnant,
+                        "last_unproductive_tool": last_unproductive_tool}))
                 except Exception as exc:
                     raise ToolEvidencePersistenceError("工具证据保存失败，停止本轮执行") from exc
         from core.context_messages import is_fixed, history_reference, serialize_messages
@@ -186,7 +187,11 @@ class ReActAgent:
                 break
             last_unproductive_tool = saved.get('tool')
             stagnant += 1
+        if progress and "stagnant" in progress:
+            stagnant = progress["stagnant"]
+            last_unproductive_tool = progress.get("last_unproductive_tool")
         i = max(0, next_iteration - 1)
+        available_tools = {tool.name: tool for tool in tools}
 
         def bounded_prompt(instructions, suffix):
             with span_scope("context.assemble", stage="context"):
@@ -197,6 +202,9 @@ class ReActAgent:
                 return fit_prompt_context(prompt, context, budget=budget)
 
         for i in range(next_iteration, max_iterations + 1):
+            if stagnant >= 2:
+                termination_reason = "no_progress"
+                break
             with span_scope("agent.turn", stage="react_loop", attributes={"iteration": i}):
                 user_prompt = bounded_prompt(system, f"（第 {i}/{max_iterations} 轮）请输出 JSON 决定下一步。")
 
@@ -244,8 +252,14 @@ class ReActAgent:
 
                 # 工具调用分支
                 tool_name = decision.get("tool", "")
-                args = decision.get("args", {}) or {}
-                logger.info(f"ReAct 第 {i} 轮调用工具: {tool_name} args={args}")
+                args = decision.get("args", {})
+                next_iteration = i + 1
+                if not isinstance(tool_name, str) or tool_name not in available_tools or not isinstance(args, dict):
+                    observation += "\n[工具校验失败] 工具未注册或参数不是对象，请重新决策。\n"
+                    stagnant += 1
+                    await persist()
+                    continue
+                logger.info("ReAct 第 %s 轮调用工具: %s", i, tool_name)
 
                 sig = f"{tool_name}:{json.dumps(args, sort_keys=True, ensure_ascii=False)}"
                 if sig in called_tools:
@@ -254,14 +268,12 @@ class ReActAgent:
                         f"禁止重复调用，请基于已有结果决策或给出最终答案。\n"
                     )
                     stagnant += 1
+                    await persist()
                     if stagnant >= 2:
                         termination_reason = "no_progress"
                         break
                     continue
-                if not isinstance(args, dict) or tool_name not in {t.name for t in tools}:
-                    observation += "\n[工具校验失败] 工具未注册或参数不是对象，请重新决策。\n"
-                    continue
-                tool_def = next(t for t in tools if t.name == tool_name)
+                tool_def = available_tools[tool_name]
                 event = {"call_id": uuid.uuid4().hex, "tool": tool_name, "args": args,
                     "signature": sig, "ok": False, "status": "started",
                     "started_at": datetime.now(timezone.utc).isoformat(),
@@ -289,13 +301,13 @@ class ReActAgent:
                              finished_at=datetime.now(timezone.utc).isoformat())
                 next_iteration = i + 1
                 # Save the complete output before preparing the budget-limited model view.
-                await persist()
                 unproductive = event.get('outcome') in {'empty', 'error'} or not event['ok']
                 if unproductive and event['side_effect'] == 'read_only':
                     stagnant = stagnant + 1 if last_unproductive_tool == tool_name else 1
                     last_unproductive_tool = tool_name
                 else:
                     stagnant, last_unproductive_tool = 0, None
+                await persist()
                 if event["status"] == "uncertain":
                     raise ToolExecutionUncertain("工具返回异常，无法确认副作用，需核对后再继续")
                 if event["ok"]:
@@ -315,7 +327,9 @@ class ReActAgent:
                     break
 
         # 迭代耗尽：基于已有观察强制总结
-        logger.warning(f"ReAct 达到迭代上限 {max_iterations}，强制总结")
+        if stagnant >= 2:
+            termination_reason = "no_progress"
+        logger.info("ReAct 停止调用工具并总结: %s", termination_reason)
         try:
             final_system = system + "\n本轮必须直接回答，不要再调用工具。"
             resp = await self.model.ainvoke([

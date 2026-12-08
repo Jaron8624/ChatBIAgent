@@ -19,7 +19,7 @@ from harness.models import (
     GateDecisionType,
     GatePolicy,
 )
-from harness.runner import ExperimentRunner
+from harness.runner import ExperimentRunner, summarize_run
 from harness.store import HarnessStore
 from harness.service import HarnessService
 from evaluation.evaluation import LLMJudge
@@ -96,6 +96,25 @@ class HarnessStoreTests(unittest.TestCase):
         )
         self.assertEqual(decision.decision, GateDecisionType.REJECT)
         self.assertTrue(any("infrastructure" in reason for reason in decision.reasons))
+
+    def test_tail_latency_and_distinct_population(self):
+        case = EvalCase(case_id="a", input={"query": "q"}, expected={}, repetitions=2)
+        summary = summarize_run([(case, ExecutionResult(output={}, latency_ms=latency), [])
+                                 for latency in (10, 400)])
+        self.assertEqual(summary["p95_latency_ms"], 400)
+        self.assertEqual(summary["distinct_case_count"], 1)
+        gate = GateEngine(GatePolicy(min_cases=2)).decide("exp", "cand", summary, summary)
+        self.assertTrue(any("distinct cases" in reason for reason in gate.reasons))
+
+    def test_gate_rejects_same_score_from_different_samples(self):
+        summary = {"case_count": 2, "case_pass_rate": 1.0, "protected_pass_rate": 1.0,
+                   "infra_errors": 0, "metrics": {"safety": 1.0, "judge": 0.8},
+                   "metric_population_hashes": {"judge": "sample-a"}}
+        candidate = {**summary, "metric_population_hashes": {"judge": "sample-b"}}
+        policy = GatePolicy(required_metrics=["judge"])
+        gate = GateEngine(policy).decide("exp", "cand", summary, candidate)
+        self.assertFalse(gate.passed)
+        self.assertTrue(any("different sample coverage" in reason for reason in gate.reasons))
 
     def test_gate_rejects_missing_required_metric(self):
         policy = GatePolicy(required_metrics=["case_pass_rate", "judge_overall"])

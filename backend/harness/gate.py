@@ -44,10 +44,23 @@ class GateEngine:
             if not isinstance(summary, dict):
                 reasons.append(f"{role} summary must be an object")
                 continue
-            for field in ("case_count", "infra_errors"):
+            fields = ("case_count", "infra_errors")
+            if "distinct_case_count" in summary:
+                fields += ("distinct_case_count",)
+            for field in fields:
                 value = summary.get(field)
                 if isinstance(value, bool) or not isinstance(value, int) or value < 0:
                     reasons.append(f"{role} invalid or missing {field}")
+            sample_count = summary.get("case_count")
+            distinct_count = summary.get("distinct_case_count")
+            if isinstance(sample_count, int) and isinstance(distinct_count, int) and distinct_count > sample_count:
+                reasons.append(f"{role} distinct case count exceeds sample count")
+            if "case_population_hash" in summary and not isinstance(summary["case_population_hash"], str):
+                reasons.append(f"{role} invalid case population evidence")
+            if "metric_population_hashes" in summary:
+                populations = summary["metric_population_hashes"]
+                if not isinstance(populations, dict) or any(not isinstance(value, str) for value in populations.values()):
+                    reasons.append(f"{role} invalid metric population evidence")
             if "holdout_case_count" in summary:
                 count = summary["holdout_case_count"]
                 if isinstance(count, bool) or not isinstance(count, int) or count < 0:
@@ -90,10 +103,13 @@ class GateEngine:
 
         if int(baseline.get("infra_errors", 0)) > 0:
             reasons.append(f"baseline has {baseline.get('infra_errors')} infrastructure errors")
-        if int(candidate.get("case_count", 0)) < self.policy.min_cases:
+        candidate_count = candidate.get("distinct_case_count", candidate["case_count"])
+        if candidate_count < self.policy.min_cases:
             reasons.append(
-                f"candidate cases {candidate.get('case_count', 0)} < minimum {self.policy.min_cases}"
+                f"candidate distinct cases {candidate_count} < minimum {self.policy.min_cases}"
             )
+        if baseline.get("case_population_hash") != candidate.get("case_population_hash"):
+            reasons.append("baseline and candidate evaluated different case populations")
         if self.policy.require_zero_infra_errors and int(candidate.get("infra_errors", 0)) > 0:
             reasons.append(f"candidate has {candidate.get('infra_errors')} infrastructure errors")
         if int(baseline.get("case_count", 0)) != int(candidate.get("case_count", 0)):
@@ -145,6 +161,11 @@ class GateEngine:
             else:
                 if metric not in baseline_metrics or metric not in candidate_metrics:
                     reasons.append(f"required metric is missing from comparison: {metric}")
+                    continue
+                baseline_population = (baseline.get("metric_population_hashes") or {}).get(metric)
+                candidate_population = (candidate.get("metric_population_hashes") or {}).get(metric)
+                if baseline_population != candidate_population:
+                    reasons.append(f"required metric has different sample coverage: {metric}")
                     continue
                 baseline_value = float(baseline_metrics[metric])
                 candidate_value = float(candidate_metrics[metric])

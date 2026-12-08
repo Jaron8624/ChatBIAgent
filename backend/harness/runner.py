@@ -20,6 +20,7 @@ from .models import (
     ExecutionResult,
     RunManifest,
     Score,
+    content_hash,
     new_id,
 )
 from .store import HarnessStore
@@ -43,7 +44,7 @@ def _percentile(values: List[float], percentile: float) -> float:
     if not values:
         return 0.0
     ordered = sorted(values)
-    index = min(len(ordered) - 1, max(0, int((len(ordered) - 1) * percentile)))
+    index = min(len(ordered) - 1, max(0, math.ceil(len(ordered) * percentile) - 1))
     return float(ordered[index])
 
 
@@ -53,6 +54,8 @@ def summarize_run(
 ) -> Dict[str, Any]:
     rows = list(results)
     metric_values: Dict[str, List[float]] = defaultdict(list)
+    metric_samples: Dict[str, List[Tuple[str, int]]] = defaultdict(list)
+    occurrences: Dict[str, int] = defaultdict(int)
     latencies: List[float] = []
     costs: List[float] = []
     tokens: List[int] = []
@@ -67,6 +70,8 @@ def summarize_run(
     usage_samples = 0
 
     for case, execution, score_list in rows:
+        occurrences[case.case_id] += 1
+        sample = (case.case_id, occurrences[case.case_id])
         latencies.append(float(execution.latency_ms))
         if execution.usage_available:
             costs.append(float(execution.cost))
@@ -92,6 +97,7 @@ def summarize_run(
         for score in score_list:
             if score.status == EvaluationStatus.SUCCESS and score.score is not None:
                 metric_values[score.name].append(float(score.score))
+                metric_samples[score.name].append(sample)
 
     count = len(rows)
     pass_rate = case_passes / count if count else 0.0
@@ -110,6 +116,11 @@ def summarize_run(
     return {
         "case_count": count,
         "sample_count": count,
+        "distinct_case_count": len(occurrences),
+        "case_population_hash": content_hash(sorted(occurrences.items())),
+        "metric_population_hashes": {
+            name: content_hash(sorted(samples)) for name, samples in sorted(metric_samples.items())
+        },
         "case_pass_rate": round(pass_rate, 6),
         "case_pass_rate_ci95": pass_ci,
         "protected_case_count": protected_total,
@@ -154,6 +165,7 @@ class ExperimentRunner:
         concurrency: int = 2,
         preflight_checker: Optional[PreflightChecker] = None,
         seed: Optional[int] = None,
+        sample_timeout_seconds: float = 120,
     ):
         self.store = store
         self.executor = executor
@@ -163,6 +175,9 @@ class ExperimentRunner:
         self.concurrency = max(1, concurrency)
         self.preflight_checker = preflight_checker
         self.seed = int(seed if seed is not None else os.getenv("HARNESS_SEED", "20260923"))
+        if not math.isfinite(sample_timeout_seconds) or sample_timeout_seconds <= 0:
+            raise ValueError("sample_timeout_seconds must be finite and positive")
+        self.sample_timeout_seconds = sample_timeout_seconds
 
     async def run(self, dataset_version_id: str, candidate: CandidateSpec) -> Dict[str, Any]:
         cases = self.store.get_dataset_cases(dataset_version_id)
@@ -279,6 +294,7 @@ class ExperimentRunner:
             model_parameters={"temperature": os.getenv("AGENT_TEMPERATURE", "project-default")},
             config={
                 "candidate_hash": candidate.content_hash if candidate else "baseline",
+                "sample_timeout_seconds": self.sample_timeout_seconds,
                 "evaluators": [
                     f"{getattr(item, 'name', item.__class__.__name__)}@{getattr(item, 'version', 'unknown')}"
                     for item in self.evaluators
@@ -294,20 +310,27 @@ class ExperimentRunner:
         async def run_one(case: EvalCase, repetition: int):
             async with semaphore:
                 try:
-                    execution = await self.executor.execute(case, candidate, run_id, repetition)
+                    async def execute_and_score():
+                        result = await self.executor.execute(case, candidate, run_id, repetition)
+                        return result, await evaluate_all(self.evaluators, case, result)
+
+                    execution, score_list = await asyncio.wait_for(
+                        execute_and_score(), timeout=self.sample_timeout_seconds,
+                    )
                 except asyncio.TimeoutError as exc:
                     execution = ExecutionResult(
                         output={},
                         status=EvaluationStatus.TIMEOUT,
-                        error=str(exc) or "Agent execution timed out.",
+                        error=str(exc) or "Agent execution or evaluation timed out.",
                     )
+                    score_list = []
                 except Exception as exc:
                     execution = ExecutionResult(
                         output={},
                         status=EvaluationStatus.INFRA_ERROR,
                         error=f"Agent executor failed: {exc}",
                     )
-                score_list = await evaluate_all(self.evaluators, case, execution)
+                    score_list = []
                 self.store.save_case_result(
                     run_id,
                     case.case_id,

@@ -59,6 +59,24 @@ class LoopTests(unittest.IsolatedAsyncioTestCase):
         agent.model=SimpleNamespace(ainvoke=AsyncMock(side_effect=[SimpleNamespace(content=json.dumps(d) if isinstance(d,dict) else d) for d in decisions]))
         return agent
 
+    async def test_invalid_tool_name_and_non_object_args_do_not_execute(self):
+        agent = self.agent(
+            {"action": "tool", "tool": ["query"], "args": {}},
+            {"action": "tool", "tool": "query", "args": []},
+            "没有执行查询。",
+        )
+        execute = AsyncMock()
+        save = AsyncMock()
+        result = await agent.run("q", [self.tool()], execute, save_progress=save)
+        execute.assert_not_awaited()
+        self.assertEqual(result["termination_reason"], "no_progress")
+        progress = save.call_args.args[0]
+        self.assertEqual(progress["next_iteration"], 3)
+        resumed = self.agent("没有执行查询。")
+        result = await resumed.run("q", [self.tool()], execute, load_progress=AsyncMock(return_value=progress))
+        execute.assert_not_awaited()
+        self.assertEqual(result["termination_reason"], "no_progress")
+
     def tool(self,side_effect='read_only'):
         return ToolDefinition('query','query',{},side_effect=side_effect)
 
