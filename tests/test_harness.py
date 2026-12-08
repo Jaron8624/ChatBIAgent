@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 import sys
 import tempfile
@@ -8,7 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
-from harness.evaluators import AgentProcessEvaluator
+from harness.evaluators import AgentProcessEvaluator, detect_route
 from harness.ci import check_experiment
 from harness.executors import InProcessAgentExecutor
 from harness.gate import GateEngine
@@ -50,6 +51,38 @@ class FakeExecutor:
 class FailingModel:
     async def ainvoke(self, _messages):
         raise TimeoutError("judge unavailable")
+
+
+class AgentProcessEvidenceTests(unittest.IsolatedAsyncioTestCase):
+    def test_detect_route_uses_the_emitted_span_schema(self):
+        self.assertEqual(detect_route({"spans": [{"operationName": "agent.coordinate"}]}), "coordinate")
+        self.assertEqual(detect_route({"spans": [{"operationName": "agent.react_loop"}]}), "react")
+
+    async def test_repeated_tool_steps_need_independent_calls(self):
+        case = EvalCase(case_id="repeat", input={}, expected={"tool_order": ["execute_sql", "execute_sql"]})
+        for tools, expected in [
+            (["execute_sql"], False),
+            (["execute_sql", "recall_context", "execute_sql"], True),
+        ]:
+            execution = ExecutionResult(output={"tool_events": [{"tool_name": tool} for tool in tools]})
+            scores = await AgentProcessEvaluator().evaluate(case, execution)
+            self.assertEqual(next(score.passed for score in scores if score.name == "tool_order_accuracy"), expected)
+
+    async def test_sql_result_comparison_is_order_independent_and_preserves_duplicates(self):
+        contract = {"name": "reviews", "tool": "execute_sql", "columns": ["rating", "count"],
+                    "rows": [[1, 9], [2, 5]]}
+        case = EvalCase(case_id="rows", input={}, expected={"tool_result_rows": [contract]})
+        for rows, status, expected in [
+            ([[2, 5], [1, 9]], "success", True),
+            ([[1, 9], [1, 9]], "success", False),
+            ([[1, 9], [2, 6]], "success", False),
+            ([[1, 9], [2, 5]], "error", False),
+        ]:
+            event = {"tool_name": "execute_sql", "status": status,
+                     "result": json.dumps({"columns": ["rating", "count"], "rows": rows})}
+            execution = ExecutionResult(output={"tool_events": [event]})
+            scores = await AgentProcessEvaluator().evaluate(case, execution)
+            self.assertEqual(next(score.passed for score in scores if score.name == "tool_result_rows_reviews"), expected)
 
 
 class HarnessStoreTests(unittest.TestCase):

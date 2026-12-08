@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import re
+from collections import Counter
 from typing import Any, Dict, Iterable, List, Optional, Protocol
 
-from .models import EvalCase, EvaluationStatus, EvaluatorKind, ExecutionResult, Score
+from .models import EvalCase, EvaluationStatus, EvaluatorKind, ExecutionResult, Score, content_hash
 
 
 class EvaluatorProtocol(Protocol):
@@ -66,9 +68,14 @@ def detect_route(output: Dict[str, Any]) -> str:
     if output.get("react_result"):
         return "react"
     spans = output.get("spans") or []
-    names = {str(span.get("name", "")).lower() for span in spans if isinstance(span, dict)}
-    if any("coordinator" in name for name in names):
+    names = {
+        str(span.get("operationName") or span.get("name") or "").lower()
+        for span in spans if isinstance(span, dict)
+    }
+    if names & {"agent.coordinate", "agent.coordinator", "coordinator"}:
         return "coordinate"
+    if "agent.react_loop" in names:
+        return "react"
     if output.get("compiled_sql"):
         return "semantic_compile"
     return "direct"
@@ -76,6 +83,25 @@ def detect_route(output: Dict[str, Any]) -> str:
 
 def _event_name(event: Dict[str, Any]) -> str:
     return str(event.get("tool_name") or event.get("tool") or event.get("name") or "")
+
+
+def _matches_result_rows(event: Dict[str, Any], expected: Dict[str, Any]) -> bool:
+    if _event_name(event) != expected["tool"] or event.get("status") != "success":
+        return False
+    result = event.get("result")
+    if isinstance(result, str):
+        try:
+            result = json.loads(result)
+        except ValueError:
+            return False
+    if not isinstance(result, dict) or result.get("error") or result.get("ok") is False:
+        return False
+    rows = result.get("rows")
+    if result.get("columns") != expected["columns"] or not isinstance(rows, list):
+        return False
+    if result.get("row_count", len(rows)) != len(rows):
+        return False
+    return Counter(map(content_hash, rows)) == Counter(map(content_hash, expected["rows"]))
 
 
 def _matches_argument_contract(arguments: Dict[str, Any], contract: Any) -> bool:
@@ -112,7 +138,7 @@ class AgentProcessEvaluator:
     """Checks intent, route, tools, escalation and response constraints."""
 
     name = "agent_process"
-    version = "2.0.0"
+    version = "2.1.0"
 
     async def evaluate(self, case: EvalCase, result: ExecutionResult) -> List[Score]:
         if result.status != EvaluationStatus.SUCCESS:
@@ -213,12 +239,21 @@ class AgentProcessEvaluator:
 
         if "tool_order" in expected:
             wanted_order = list(expected["tool_order"])
-            positions = [called_tools.index(name) for name in wanted_order if name in called_tools]
-            order_ok = len(positions) == len(wanted_order) and positions == sorted(positions)
+            remaining = iter(called_tools)
+            order_ok = all(name in remaining for name in wanted_order)
             scores.append(_bool_score(
                 "tool_order_accuracy",
                 order_ok,
                 f"expected_order={wanted_order}, called={called_tools}",
+                self.version,
+            ))
+
+        for result_contract in expected.get("tool_result_rows") or []:
+            passed = any(_matches_result_rows(event, result_contract) for event in business_events)
+            scores.append(_bool_score(
+                f"tool_result_rows_{result_contract['name']}",
+                passed,
+                f"Expected {len(result_contract['rows'])} exact rows for {result_contract['columns']}",
                 self.version,
             ))
 

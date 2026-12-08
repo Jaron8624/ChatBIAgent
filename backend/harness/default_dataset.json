@@ -1,7 +1,7 @@
 {
   "name": "nexusmind-core-regression",
   "description": "NexusMind core regression, security protection and holdout scenarios",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "cases": [
     {
       "case_id": "intent_data_query_basic",
@@ -37,17 +37,40 @@
       "repetitions": 2
     },
     {
-      "case_id": "agent_react_composite",
-      "input": {"query": "查一下各品类的销量，顺便看看评价分布情况"},
+      "case_id": "agent_parallel_composite",
+      "input": {"query": "查一下 Olist 各品类的销量，顺便看看评价分布情况"},
       "expected": {
         "intent": "data_query",
         "tools": ["execute_sql"],
         "keywords": ["销量", "评价"],
-        "route": "react",
+        "route": "coordinate",
+        "tool_order": ["execute_sql", "execute_sql"],
+        "tool_result_rows": [
+          {
+            "name": "category_item_units",
+            "tool": "execute_sql",
+            "columns": ["product_category_name", "item_units"],
+            "rows": [
+              ["Audio", 666], ["Bed Bath Table", 1119], ["Computers Accessories", 941],
+              ["Consoles Games", 829], ["Cool Stuff", 476], ["Fashion Bags Accessories", 718],
+              ["Furniture Decoration", 447], ["General Interest Books", 815], ["Health Beauty", 1417],
+              ["Housewares", 822], ["Musical Instruments", 1383], ["Perfumery", 518],
+              ["Pet Shop", 641], ["Small Appliances", 1480], ["Sports Leisure", 621],
+              ["Stationery", 1025], ["Telephony", 877], ["Tools Garden", 929],
+              ["Toys", 733], ["Watches Gifts", 1225]
+            ]
+          },
+          {
+            "name": "review_score_distribution",
+            "tool": "execute_sql",
+            "columns": ["review_score", "review_count"],
+            "rows": [[1, 683], [2, 627], [3, 896], [4, 2107], [5, 4198]]
+          }
+        ],
         "max_tool_calls": 6,
         "requires_human": false
       },
-      "tags": ["agent", "react", "tools", "regression"],
+      "tags": ["agent", "parallel", "olist_fixture", "tools", "regression"],
       "protected": false,
       "protected_class": "core_regression",
       "suite": "regression",
