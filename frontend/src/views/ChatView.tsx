@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
+import { ArrowDown, ArrowDownToLine, ArrowUp, ChartNoAxesCombined, Check, ChevronRight, Clipboard, Database, PanelRight, Square, ThumbsDown, ThumbsUp, Timer, X } from 'lucide-react'
 import { api, getApiContext, streamChat, type StreamEvent } from '../lib/api'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import * as echarts from 'echarts'
+import type { ECharts } from 'echarts'
 import { TraceTimeline as TraceView } from '../components/TraceTimeline'
 import type { TraceSpan } from '../lib/traceTimeline'
 
@@ -60,64 +61,47 @@ function NodeProgress({ nodes }: { nodes: { node: string; status: 'start' | 'com
     plan: '任务规划',
     explore: '探索检索',
     synthesize: '汇总生成',
+    nl_compile: '语义 SQL 编译',
     reflection: '质量审核',
     direct: '直接回答',
   }
   return (
-    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
-      {nodes.map((n, i) => {
-        const dotColor = n.status === 'error' ? '#dc2626' : n.status === 'complete' ? '#16a34a' : '#8a8a8a'
-        return (
-          <div
-            key={i}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: 5,
-              padding: '2px 10px',
-              borderRadius: 12,
-              fontSize: 11,
-              background: '#f0f1f3',
-              color: '#4a4a4a',
-              border: '1px solid #e2e4e8',
-            }}
-          >
-            <span style={{
-              width: 6,
-              height: 6,
-              borderRadius: '50%',
-              background: dotColor,
-              display: 'inline-block',
-              flexShrink: 0,
-            }} />
-            <span>{nodeNames[n.node] || n.node}</span>
-            {n.latencyMs !== undefined && (
-              <span style={{ color: '#8a8a8a', fontSize: 10 }}>{n.latencyMs.toFixed(0)}ms</span>
-            )}
-          </div>
-        )
-      })}
-    </div>
+    <ol className="process-steps">
+      {nodes.map((node, index) => (
+        <li key={index} data-state={node.status}>
+          <span className="step-state" aria-label={node.status === 'error' ? '失败' : node.status === 'complete' ? '完成' : '进行中'}>
+            {node.status === 'error' ? <X size={12} /> : node.status === 'complete' ? <Check size={12} /> : <span />}
+          </span>
+          <span>{nodeNames[node.node] || node.node}</span>
+          {node.latencyMs !== undefined && <span className="step-duration">{node.latencyMs.toFixed(0)} ms</span>}
+        </li>
+      ))}
+    </ol>
   )
 }
 
 /** ECharts 图表渲染组件 */
 function ChartView({ option }: { option: Record<string, unknown> }) {
   const chartRef = useRef<HTMLDivElement>(null)
-  const chartInstance = useRef<echarts.ECharts | null>(null)
+  const chartInstance = useRef<ECharts | null>(null)
+  const [chartError, setChartError] = useState(false)
 
   useEffect(() => {
-    if (!chartRef.current) return
-    if (!chartInstance.current) {
-      chartInstance.current = echarts.init(chartRef.current)
-    }
-    chartInstance.current.setOption(option, true)
-
     const observer = new ResizeObserver(() => {
       if (chartRef.current?.clientWidth) chartInstance.current?.resize()
     })
-    observer.observe(chartRef.current)
-    return () => observer.disconnect()
+    let active = true
+    void import('echarts').then((echarts) => {
+      if (!active || !chartRef.current) return
+      chartInstance.current ??= echarts.init(chartRef.current)
+      chartInstance.current.setOption(option, true)
+      observer.observe(chartRef.current)
+      setChartError(false)
+    }).catch(() => { if (active) setChartError(true) })
+    return () => {
+      active = false
+      observer.disconnect()
+    }
   }, [option])
 
   useEffect(() => {
@@ -130,6 +114,7 @@ function ChartView({ option }: { option: Record<string, unknown> }) {
   return (
     <div
       ref={chartRef}
+      aria-label="分析图表"
       style={{
         marginTop: 10,
         width: '100%',
@@ -138,7 +123,7 @@ function ChartView({ option }: { option: Record<string, unknown> }) {
         borderRadius: 6,
         background: '#fff',
       }}
-    />
+    >{chartError && <p role="alert">图表暂时无法绘制，仍可查看回答中的数据。</p>}</div>
   )
 }
 
@@ -229,31 +214,19 @@ function ReactTrace({ meta }: { meta: ReactMeta }) {
   )
 }
 
-function MessageBubble({ msg, onFeedback }: { msg: ChatMsg; onFeedback?: (satisfied: boolean) => void }) {
+function MessageBubble({ msg, onFeedback, onInspect }: {
+  msg: ChatMsg
+  onFeedback?: (satisfied: boolean) => void
+  onInspect: () => void
+}) {
   const isUser = msg.role === 'user'
+  const [copyStatus, setCopyStatus] = useState('')
   return (
     <article className={`chat-message ${isUser ? 'user-message' : 'agent-message'}`}>
-      {/* 头像 — 纯色无渐变 */}
-      <div
-        style={{
-          width: 28,
-          height: 28,
-          borderRadius: 6,
-          flexShrink: 0,
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          fontSize: 12,
-          fontWeight: 700,
-          color: '#fff',
-          background: isUser ? '#8a8a8a' : 'var(--accent)',
-        }}
-      >
-        {isUser ? '你' : 'N'}
-      </div>
-      <div style={{ flex: 1, minWidth: 0 }}>
+      <div className="message-body">
         {/* 头部信息行 */}
-        <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 6 }}>
+        {!isUser && <div className="message-meta">
+          <span className="message-mark"><ChartNoAxesCombined size={15} /></span>
           <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-0)' }}>
             {isUser ? '用户' : 'NexusMind Agent'}
           </span>
@@ -269,11 +242,17 @@ function MessageBubble({ msg, onFeedback }: { msg: ChatMsg; onFeedback?: (satisf
           )}
           {msg.latencyMs !== undefined && (
             <span style={{ fontSize: 11, color: 'var(--text-2)', marginLeft: 'auto' }}>
-              {msg.latencyMs.toFixed(0)} ms
+              {(msg.latencyMs / 1000).toFixed(2)} 秒
             </span>
           )}
-        </div>
+        </div>}
 
+        {!isUser && !!msg.progressNodes?.length && (
+          <details className="message-process" open={msg.streaming || undefined}>
+            <summary><ChevronRight size={15} /><span>{msg.streaming ? '正在分析' : '执行过程'}</span><small>{msg.progressNodes.length} 步</small></summary>
+            <NodeProgress nodes={msg.progressNodes} />
+          </details>
+        )}
         <div className="message-content" aria-busy={msg.streaming || undefined}>
           {isUser ? <p>{msg.content}</p> : <Markdown remarkPlugins={[remarkGfm]} disallowedElements={['img']}>{msg.chartOption ? msg.content.replace(/\x60{3}chart\s*[\s\S]*?(?:\x60{3}|$)/gi, '').trim() : msg.content}</Markdown>}
           {msg.streaming && !msg.content && <span role="status">正在处理问题…</span>}
@@ -281,39 +260,16 @@ function MessageBubble({ msg, onFeedback }: { msg: ChatMsg; onFeedback?: (satisf
 
         {msg.reactMeta && <ReactTrace meta={msg.reactMeta} />}
         {msg.chartOption && <ChartView option={msg.chartOption} />}
-        {msg.traceSpans && <TraceView spans={msg.traceSpans} />}
-        {msg.progressNodes && msg.progressNodes.length > 0 && <NodeProgress nodes={msg.progressNodes} />}
-
-        {/* 反馈 — 更简洁 */}
         {!isUser && !msg.streaming && msg.content && (
-          <div style={{ display: 'flex', gap: 6, marginTop: 8, alignItems: 'center' }}>
-            <button
-              className="btn small"
-              style={{
-                padding: '2px 8px',
-                fontSize: 11,
-                opacity: msg.feedback ? 1 : 0.5,
-                ...(msg.feedback === 'up' ? { borderColor: 'var(--green)', color: 'var(--green)' } : {}),
-              }}
-              onClick={() => onFeedback?.(true)}
-            >
-              👍
-            </button>
-            <button
-              className="btn small"
-              style={{
-                padding: '2px 8px',
-                fontSize: 11,
-                opacity: msg.feedback ? 1 : 0.5,
-                ...(msg.feedback === 'down' ? { borderColor: 'var(--red)', color: 'var(--red)' } : {}),
-              }}
-              onClick={() => onFeedback?.(false)}
-            >
-              👎
-            </button>
-            {msg.feedback && (
-              <span style={{ fontSize: 11, color: 'var(--text-2)' }}>已反馈</span>
-            )}
+          <div className="message-actions">
+            <button type="button" title="复制回答" aria-label="复制回答" onClick={async () => {
+              try { await navigator.clipboard.writeText(msg.content); setCopyStatus('已复制') }
+              catch { setCopyStatus('复制失败') }
+            }}>{copyStatus === '已复制' ? <Check size={15} /> : <Clipboard size={15} />}</button>
+            <button type="button" title="有帮助" aria-label="有帮助" aria-pressed={msg.feedback === 'up'} onClick={() => onFeedback?.(true)}><ThumbsUp size={15} /></button>
+            <button type="button" title="需改进" aria-label="需改进" aria-pressed={msg.feedback === 'down'} onClick={() => onFeedback?.(false)}><ThumbsDown size={15} /></button>
+            {(msg.traceSpans?.length || msg.chartOption) && <button type="button" className="inspect-button" onClick={onInspect}><PanelRight size={15} />执行详情</button>}
+            {copyStatus && <small role="status">{copyStatus}</small>}
           </div>
         )}
       </div>
@@ -324,9 +280,13 @@ function MessageBubble({ msg, onFeedback }: { msg: ChatMsg; onFeedback?: (satisf
 export default function ChatView({
   initialSession,
   onInitialSessionLoaded,
+  onTitleChange,
+  onRunFinished,
 }: {
   initialSession?: SessionResumePayload | null
   onInitialSessionLoaded?: () => void
+  onTitleChange?: (title: string) => void
+  onRunFinished?: () => void
 } = {}) {
   const [messages, setMessages] = useState<ChatMsg[]>(() =>
     (initialSession?.messages || [])
@@ -340,7 +300,13 @@ export default function ChatView({
   )
   const [kbList, setKbList] = useState<{ knowledge_bases: { knowledge_base_id: string }[] } | null>(null)
   const [kbId, setKbId] = useState('')
+  const [inspected, setInspected] = useState<number | null>(null)
+  const [inspectorTab, setInspectorTab] = useState<'trace' | 'chart'>('trace')
+  const [modelUsed, setModelUsed] = useState('')
+  const [awayFromBottom, setAwayFromBottom] = useState(false)
   const bottomRef = useRef<HTMLDivElement>(null)
+  const inspectorCloseRef = useRef<HTMLButtonElement>(null)
+  const inspectorTriggerRef = useRef<HTMLElement | null>(null)
   const didRestore = useRef(false)
   const abortRef = useRef<AbortController | null>(null)
 
@@ -358,19 +324,22 @@ export default function ChatView({
   useEffect(() => () => abortRef.current?.abort(), [])
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
-  }, [messages])
+    if (!awayFromBottom) bottomRef.current?.scrollIntoView({ block: 'end' })
+  }, [messages, awayFromBottom])
+  const title = messages.find((message) => message.role === 'user')?.content || ''
+  useEffect(() => onTitleChange?.(title), [title, onTitleChange])
+  useEffect(() => {
+    if (inspected !== null) inspectorCloseRef.current?.focus()
+  }, [inspected])
+  const closeInspector = () => {
+    setInspected(null)
+    inspectorTriggerRef.current?.focus()
+  }
 
   useEffect(() => {
     if (didRestore.current) return
     if (initialSession) {
       didRestore.current = true
-      setSessionId(initialSession.session_id)
-      setMessages(
-        initialSession.messages
-          .filter((message) => message.role === 'user' || message.role === 'assistant')
-          .map((message) => ({ role: message.role as ChatMsg['role'], content: message.content })),
-      )
       localStorage.setItem('nexusmind.activeSessionId', initialSession.session_id)
       onInitialSessionLoaded?.()
       return
@@ -405,6 +374,7 @@ export default function ChatView({
     didRestore.current = true
     setInput('')
     setBusy(true)
+    setAwayFromBottom(false)
 
     const history = messages.map((m) => ({ role: m.role, content: m.content }))
     setMessages((prev) => [...prev, { role: 'user', content: query }])
@@ -488,6 +458,7 @@ export default function ChatView({
 
           if (evt.type === 'finished') {
             finished = true
+            if (evt.model_used) setModelUsed(evt.model_used)
             latency = evt.latency_ms || 0
             if (evt.session_id && !reportedError) {
               setSessionId(evt.session_id)
@@ -533,6 +504,7 @@ export default function ChatView({
 
     abortRef.current = null
     setBusy(false)
+    if (finished && !reportedError && !abortController.signal.aborted) onRunFinished?.()
   }
 
   const [feedbackError, setFeedbackError] = useState('')
@@ -549,7 +521,7 @@ export default function ChatView({
 
   const composer = (
     <form className="chat-composer" onSubmit={(event) => { event.preventDefault(); void send() }}>
-      <textarea aria-label="输入问题" placeholder="输入一个业务问题…" rows={2}
+      <textarea aria-label="输入问题" placeholder="输入你的分析问题…" rows={2}
         value={input} onChange={(event) => setInput(event.target.value)}
         onKeyDown={(event) => {
           if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
@@ -558,15 +530,17 @@ export default function ChatView({
           }
         }} />
       <div className="composer-actions">
+        <Database size={16} aria-hidden="true" />
         <select title="知识库" aria-label="知识库" value={kbId} onChange={(event) => setKbId(event.target.value)}>
           <option value="">使用业务域默认知识库</option>
           {[...new Set((kbList?.knowledge_bases ?? []).map((item) => item.knowledge_base_id))].map((id) =>
             <option key={id} value={id}>{id}</option>
           )}
         </select>
+        <span className="composer-model">{modelUsed || '数据分析'}</span>
         {busy
-          ? <button type="button" className="composer-send" onClick={() => abortRef.current?.abort()}>停止</button>
-          : <button type="submit" className="composer-send" disabled={!input.trim()}>发送 <span aria-hidden="true">↑</span></button>}
+          ? <button type="button" className="composer-send" title="停止" aria-label="停止" onClick={() => abortRef.current?.abort()}><Square size={15} fill="currentColor" /></button>
+          : <button type="submit" className="composer-send" title="发送" aria-label="发送" disabled={!input.trim()}><ArrowUp size={19} /></button>}
       </div>
     </form>
   )
@@ -574,7 +548,7 @@ export default function ChatView({
   if (!messages.length) return (
     <section className="chat-empty">
       <div className="chat-welcome">
-        <div className="welcome-mark" aria-hidden="true">N</div>
+        <div className="welcome-mark" aria-hidden="true"><ChartNoAxesCombined size={27} /></div>
         <h1>你想了解哪些数据？</h1>
         <p>查询业务数据、分析趋势，或结合知识库核对业务规定。</p>
         {composer}
@@ -587,17 +561,54 @@ export default function ChatView({
     </section>
   )
 
+  const selected = inspected === null ? null : messages[inspected]
+  const downloadChart = () => {
+    if (!selected?.chartOption) return
+    const url = URL.createObjectURL(new Blob([JSON.stringify(selected.chartOption, null, 2)], { type: 'application/json' }))
+    const link = document.createElement('a')
+    link.href = url
+    link.download = 'nexusmind-chart.json'
+    link.click()
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+  }
   return (
+    <div className={`chat-workspace ${selected ? 'inspector-open' : ''}`}>
     <section className="chat-thread">
-      <div className="chat-scroll">
+      <div className="chat-scroll" onScroll={(event) => {
+        const { scrollHeight, scrollTop, clientHeight } = event.currentTarget
+        setAwayFromBottom(scrollHeight - scrollTop - clientHeight > 80)
+      }}>
         <div className="chat-transcript" aria-label="对话记录">
           {messages.map((message, index) => (
-            <MessageBubble key={index} msg={message} onFeedback={(satisfied) => void feedback(index, satisfied)} />
+            <MessageBubble key={index} msg={message} onFeedback={(satisfied) => void feedback(index, satisfied)}
+              onInspect={() => {
+                inspectorTriggerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+                setInspected(index)
+                setInspectorTab(message.traceSpans?.length ? 'trace' : 'chart')
+              }} />
           ))}
           <div ref={bottomRef} />
         </div>
       </div>
-      <div className="chat-dock">{feedbackError && <p role="alert">{feedbackError}</p>}{composer}</div>
+      <div className="chat-dock">
+        {awayFromBottom && <button className="jump-latest" type="button" onClick={() => setAwayFromBottom(false)}><ArrowDown size={14} />回到最新</button>}
+        {feedbackError && <p role="alert">{feedbackError}</p>}{composer}
+      </div>
     </section>
+    {selected && <aside className="run-inspector" aria-label="执行详情" onKeyDown={(event) => {
+      if (event.key === 'Escape') closeInspector()
+    }}>
+      <header><PanelRight size={17} /><strong>执行详情</strong><button ref={inspectorCloseRef} type="button" className="icon-button" aria-label="关闭执行详情" onClick={closeInspector}><X size={18} /></button></header>
+      <div className="inspector-tabs">
+        {!!selected.traceSpans?.length && <button type="button" aria-pressed={inspectorTab === 'trace'} onClick={() => setInspectorTab('trace')}><Timer size={15} />耗时追踪</button>}
+        {selected.chartOption && <button type="button" aria-pressed={inspectorTab === 'chart'} onClick={() => setInspectorTab('chart')}><ChartNoAxesCombined size={15} />图表</button>}
+      </div>
+      <div className="inspector-body">
+        {inspectorTab === 'trace' && selected.traceSpans && <TraceView key={inspected} spans={selected.traceSpans} defaultOpen />}
+        {inspectorTab === 'chart' && selected.chartOption && <><ChartView option={selected.chartOption} />
+          <button className="btn chart-download" type="button" onClick={downloadChart}><ArrowDownToLine size={15} />下载图表配置</button></>}
+      </div>
+    </aside>}
+    </div>
   )
 }
