@@ -16,9 +16,29 @@ Embedding Provider 抽象层 — 支持 SiliconFlow / DashScope / Ollama / 任�
 
 import os
 import logging
+import asyncio
 from typing import Optional
 
 logger = logging.getLogger(__name__)
+
+
+async def embed_query_with_fallback(embeddings, query: str) -> list[float]:
+    """Retry transient failures and let retrieval choose its sparse fallback."""
+    for attempt in range(1, 4):
+        try:
+            return await embeddings.aembed_query(query)
+        except Exception as error:
+            status = getattr(error, "status_code", None)
+            code = getattr(error, "code", None)
+            permanent = code in ("Arrearage", "insufficient_quota") or (
+                isinstance(status, int) and 400 <= status < 500 and status not in (408, 409, 429)
+            )
+            logger.warning("Query embedding failed attempt=%s error=%s status=%s",
+                           attempt, type(error).__name__, status)
+            if permanent or attempt == 3:
+                return []
+            await asyncio.sleep(1)
+    return []
 
 # 各 provider 默认配置：(默认 base_url, 默认模型, 是否需要 key, langchain 类)
 _PROVIDER_DEFAULTS = {

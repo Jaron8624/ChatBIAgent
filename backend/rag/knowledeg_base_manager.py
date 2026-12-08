@@ -1,15 +1,22 @@
 import os
-import asyncio
 from dotenv import load_dotenv
 from typing import List, Dict, Any
 from langchain_core.documents import Document
-from rag.embedding_provider import get_embeddings
+from rag.embedding_provider import embed_query_with_fallback
 from pymilvus import AsyncMilvusClient, DataType, Function, FunctionType
 from pymilvus import AnnSearchRequest, RRFRanker
 import logging
 from langgraph.config import get_stream_writer
 import time
 import json
+
+
+def _ranked_parents(results) -> List[str]:
+    return list(dict.fromkeys(
+        parent_id
+        for hit in (results[0] if results else [])
+        if (parent_id := hit.get("entity", {}).get("parent_id"))
+    ))
 
 
 def _scope_filter(knowledge_base_id: str, user_id: int, file_hash: str = None) -> str:
@@ -203,27 +210,7 @@ class KnowledgeBaseManager:
         return result
 
     async def get_dense_vector(self, query: str) -> List[float]:
-        """生成稠密向量，带重试机制"""
-        max_retries = 3
-        dense_vector = []
-
-        for attempt in range(max_retries):
-            try:
-                dense_vector = await self.embeddings.aembed_query(query)
-                break
-            except Exception as e:
-                logger.error(
-                    f"Embedding API 调用失败 (尝试 {attempt + 1}/{max_retries}): {e}"
-                )
-                if attempt == max_retries - 1:
-                    logger.error(f"Embedding API 最终失败，返回空结果")
-                    return []
-                else:
-                    logger.warning(f"等待 1 秒后重试...")
-                    await asyncio.sleep(1)
-                    continue
-
-        return dense_vector
+        return await embed_query_with_fallback(self.embeddings, query)
 
     async def hybrid_retrieval_knowledge_base(
         self, query: str, knowledge_base_id: str, user_id: int, top_k: int = 5
@@ -260,12 +247,7 @@ class KnowledgeBaseManager:
                     filter=filter_expr,
                     output_fields=["parent_id"],
                 )
-                parent_ids = dict.fromkeys(
-                    hit["entity"].get("parent_id")
-                    for hit in (results[0] if results else [])
-                    if hit.get("entity", {}).get("parent_id")
-                )
-                return list(parent_ids)
+                return _ranked_parents(results)
             except Exception as e:
                 logger.error(f"Embedding 和 BM25 检索均失败: {e}")
                 return []
@@ -299,7 +281,7 @@ class KnowledgeBaseManager:
                 output_fields=["parent_id"],
             )
             # 返回去重后的父块 ID 列表
-            return list(set([hit["entity"]["parent_id"] for hit in results[0]]))
+            return _ranked_parents(results)
         except Exception as e:
             logger.error(f"混合检索失败：{e},降级为稠密向量检索")
 
@@ -314,13 +296,7 @@ class KnowledgeBaseManager:
                 output_fields=["parent_id"],
             )
 
-            parent_ids = set()
-            if results and len(results) > 0:
-                for hit in results[0]:
-                    entity = hit["entity"]
-                    parent_id = entity.get("parent_id")
-                    parent_ids.add(parent_id)
-            return list(parent_ids)
+            return _ranked_parents(results)
 
     async def delete_knowledge_file_chunks(
         self, knowledge_base_id: str, user_id: int

@@ -6,7 +6,7 @@ import json
 import math
 from dotenv import load_dotenv
 from typing import List, Optional, Dict, Any
-from rag.embedding_provider import get_embeddings
+from rag.embedding_provider import embed_query_with_fallback, get_embeddings
 from pymilvus import AsyncMilvusClient, DataType, Function, FunctionType
 from pymilvus import AnnSearchRequest, RRFRanker
 import logging
@@ -157,24 +157,7 @@ class MemoryManager:
         await self.client.load_collection(self.collection_name)
 
     async def get_dense_vector(self, query: str) -> List[float]:
-        """生成稠密向量，带重试机制"""
-        max_retries = 3
-        for attempt in range(max_retries):
-            try:
-                dense_vector = await self.embeddings.aembed_query(query)
-                break
-            except Exception as e:
-                logger.error(
-                    f"Embedding API 调用失败 (尝试 {attempt + 1}/{max_retries}): {e}"
-                )
-                if attempt == max_retries - 1:
-                    logger.error(f"Embedding API 最终失败，返回空结果")
-                    return []
-                else:
-                    logger.warning(f"等待 1 秒后重试...")
-                    await asyncio.sleep(1)
-                    continue
-        return dense_vector
+        return await embed_query_with_fallback(self.embeddings, query)
 
     async def hybrid_retrieval_memories(
         self,

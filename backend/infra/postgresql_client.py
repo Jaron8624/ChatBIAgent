@@ -745,7 +745,7 @@ class PostgreSQLParentClient:
                 if knowledge_base_id == "默认知识库":
                     rows = await conn.fetch(
                         """
-                    SELECT p.text FROM parent_chunks p JOIN file_metadata f
+                    SELECT p.parent_id, p.text FROM parent_chunks p JOIN file_metadata f
                     ON (p.file_hash,p.knowledge_base_id,p.user_id)=(f.file_hash,f.knowledge_base_id,f.user_id)
                     WHERE p.parent_id = ANY($1::text[]) AND p.user_id = $2
                     AND f.ingestion_state = 'complete' AND left(p.knowledge_base_id,13) <> '__rag_tenant_'
@@ -756,7 +756,7 @@ class PostgreSQLParentClient:
                 else:
                     rows = await conn.fetch(
                         """
-                    SELECT p.text FROM parent_chunks p JOIN file_metadata f
+                    SELECT p.parent_id, p.text FROM parent_chunks p JOIN file_metadata f
                     ON (p.file_hash,p.knowledge_base_id,p.user_id)=(f.file_hash,f.knowledge_base_id,f.user_id)
                     WHERE p.parent_id = ANY($1::text[]) AND p.knowledge_base_id = $2
                     AND p.user_id = $3 AND f.ingestion_state = 'complete'
@@ -766,9 +766,8 @@ class PostgreSQLParentClient:
                         user_id,
                     )
 
-            # 提取所有文本内容
-            texts = [row["text"] for row in rows]
-            return texts
+            by_id = {row["parent_id"]: row["text"] for row in rows}
+            return [by_id[parent_id] for parent_id in dict.fromkeys(parent_ids) if parent_id in by_id]
         except Exception as e:
             logger.error(f"Error getting parents: {e}")
             raise
