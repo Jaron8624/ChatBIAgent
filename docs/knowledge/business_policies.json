@@ -22,6 +22,8 @@
     "metric_aliases": {
       "sales_revenue": ["销售额", "销售收入", "成交额", "gmv", "sales revenue"],
       "order_count": ["订单量", "订单数", "订单", "order count"],
+      "item_units": ["销量", "售出件数", "销售件数"],
+      "review_count": ["评价分布", "评分分布"],
       "avg_order_value": ["客单价", "平均订单金额"],
       "repeat_customers": ["回头客", "复购客户", "复购用户"],
       "bad_review_rate": ["差评率", "差评", "低评分"],

@@ -41,6 +41,20 @@ class MetricDefinition:
 # ==================== Olist 巴西电商核心指标 ====================
 
 OLIST_METRICS: Dict[str, MetricDefinition] = {
+    "item_units": MetricDefinition(
+        name="item_units", display_name="销量",
+        description="订单商品明细行数量；每条明细代表一件商品",
+        dataset="olist", table="olist_order_items_dataset",
+        aggregation="COUNT", measure_column="olist_order_items_dataset.order_item_id",
+        dimensions=["product_category_name"],
+    ),
+    "review_count": MetricDefinition(
+        name="review_count", display_name="评价数",
+        description="评分记录数量；保留同一订单的不同评价记录",
+        dataset="olist", table="olist_order_reviews_dataset",
+        aggregation="COUNT", measure_column="olist_order_reviews_dataset.review_score",
+        dimensions=["review_score"],
+    ),
     "sales_revenue": MetricDefinition(
         name="sales_revenue",
         display_name="销售额",
@@ -233,6 +247,11 @@ DIMENSION_MAP: Dict[str, Dict[str, Any]] = {
         "dataset": "olist",
         "source": "olist_orders_dataset.order_status",
         "join_path": "olist_orders_dataset",
+    },
+    "review_score": {
+        "dataset": "olist",
+        "source": "olist_order_reviews_dataset.review_score",
+        "join_path": "olist_order_reviews_dataset",
     },
     "product_category_name": {
         "dataset": "olist",
@@ -572,7 +591,8 @@ class MetricPlanCompiler:
             return ALL_METRICS[metrics[0]].from_clause
 
         if dataset == "olist":
-            needs_items = bool(dim_names & {"seller_state", "product_category_name"}) or "sales_revenue" in metric_names or "seller_count" in metric_names
+            needs_items = bool(dim_names & {"seller_state", "product_category_name"} or
+                               metric_names & {"sales_revenue", "seller_count", "item_units"})
             needs_customers = "customer_state" in dim_names
             needs_payments = (
                 "avg_order_value" in metric_names
@@ -594,7 +614,7 @@ class MetricPlanCompiler:
                     )
             if needs_payments:
                 clauses.append("JOIN olist_order_payments_dataset USING(order_id)")
-            if "bad_review_rate" in metric_names:
+            if metric_names & {"bad_review_rate", "review_count"} or "review_score" in dim_names:
                 clauses.append("JOIN olist_order_reviews_dataset USING(order_id)")
             return "\n".join(clauses)
 

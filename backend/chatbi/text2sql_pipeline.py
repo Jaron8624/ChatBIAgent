@@ -75,6 +75,10 @@ class SchemaLinker:
         # 只在单指标、指标与维度均属于同一数据集、无根因/对比/复合推理词时强制语义编译。
         elif len(metrics) == 1:
             metric = metrics[0]
+            if metric == "review_count" and not dimensions and any(
+                term in query for term in ("评价分布", "评分分布")
+            ):
+                dimensions = ["review_score"]
             dataset = self._dataset(metric)
             invalid_dims = [d for d in dimensions if DIMENSION_MAP[d]["dataset"] != dataset]
             complex_words = ("为什么", "原因", "根因", "对比", "相比", "关联", "效率", "最高和最低")

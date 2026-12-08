@@ -77,6 +77,27 @@ class GateEvidenceTests(unittest.TestCase):
 
 
 class ToolContractTests(unittest.IsolatedAsyncioTestCase):
+    async def test_router_only_offers_tools_with_bindable_arguments(self):
+        server = MCPToolServer()
+        sql = ToolDefinition("execute_sql", "sql", {
+            "type": "object", "properties": {"sql": {"type": "string"}}, "required": ["sql"],
+        }, handler=AsyncMock())
+        search = ToolDefinition("lookup", "lookup", {
+            "type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"],
+        }, handler=AsyncMock(return_value="result"))
+        server.register_tool(sql)
+        server.register_tool(search)
+        rank = AsyncMock(return_value=[sql, search])
+        rewrite = AsyncMock(return_value="original query")
+        with patch("tools.mcp_protocol.LLMReranker", return_value=SimpleNamespace(rerank=rank)), \
+                patch("core.query_rewriter.QueryRewriter", return_value=SimpleNamespace(rewrite=rewrite)):
+            router = MCPToolRouter(server)
+            result = await router.route_and_execute("original query")
+        self.assertEqual([tool.name for tool in rank.call_args.args[1]], ["lookup"])
+        self.assertEqual(result, ["lookup: result"])
+        sql.handler.assert_not_awaited()
+        search.handler.assert_awaited_once_with(query="original query")
+
     async def test_private_tool_identity_cannot_be_overridden(self):
         handler = AsyncMock(return_value="owned")
         server = MCPToolServer()

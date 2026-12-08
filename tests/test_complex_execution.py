@@ -131,6 +131,18 @@ class LoopTests(unittest.IsolatedAsyncioTestCase):
 
 
 class SQLGuardTests(unittest.IsolatedAsyncioTestCase):
+    async def test_sales_units_and_rating_distribution_use_distinct_facts(self):
+        from chatbi.text2sql_pipeline import SemanticCompilerRouter
+        compiler = SemanticCompilerRouter()
+        sales = compiler.compile_if_supported("查 Olist 各品类销量")
+        reviews = compiler.compile_if_supported("看 Olist 评价分布")
+        self.assertTrue(sales["compiled"])
+        self.assertTrue(reviews["compiled"])
+        self.assertEqual(sales["metric_plan"]["metrics"], ["item_units"])
+        self.assertEqual(reviews["metric_plan"]["dimensions"], ["review_score"])
+        self.assertNotIn("olist_order_reviews_dataset", sales["sql"])
+        self.assertNotIn("olist_order_items_dataset", reviews["sql"])
+
     async def test_metric_context_preserves_canonical_basis_and_filters(self):
         from chatbi.semantic_layer import get_query_metric_context
         text=get_query_metric_context('Olist 2026年各月销售额和订单量')

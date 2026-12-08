@@ -17,7 +17,7 @@ import inspect
 import math
 import time
 from contextvars import ContextVar
-from jsonschema import validate as validate_json_schema
+from jsonschema import ValidationError, validate as validate_json_schema
 import asyncio
 import logging
 from typing import Dict, List, Optional, Any, Callable
@@ -41,6 +41,30 @@ class ToolDefinition:
     category: str = "general"
     side_effect: str = "unknown"
     server_context: bool = False
+
+
+def _bind_query_arguments(schema, query, user_id, tenant_id):
+    """Only bind inputs available from the query and trusted identity."""
+    properties = schema.get("properties", {})
+    arguments = {
+        key: value for key, value in {"user_id": int(user_id), "tenant_id": str(tenant_id or "default")}.items()
+        if key in properties
+    }
+    for key in schema.get("required", []):
+        if key in arguments:
+            continue
+        if key in {"query", "search_query", "search", "input"}:
+            arguments[key] = query
+        elif key == "order_id":
+            import re
+            match = re.search(r"\bWM\d+\b", query)
+            if match:
+                arguments[key] = match.group(0)
+    try:
+        validate_json_schema(arguments, schema)
+    except ValidationError:
+        return None
+    return arguments
 
 
 # ==================== MCP Server ====================
@@ -356,6 +380,13 @@ class MCPToolRouter:
             for t in tools_data
         ]
 
+        arguments_by_tool = {}
+        for tool in candidate_tools:
+            arguments = _bind_query_arguments(tool.input_schema, rewritten, user_id, tenant_id)
+            if arguments is not None:
+                arguments_by_tool[tool.name] = arguments
+        self.last_tool_events = []
+        candidate_tools = [tool for tool in candidate_tools if tool.name in arguments_by_tool]
         if not candidate_tools:
             return []
 
@@ -364,38 +395,12 @@ class MCPToolRouter:
 
         # 4. 执行选中的工具
         results = []
-        self.last_tool_events = []
         for tool in top_tools:
+            if tool.name not in arguments_by_tool:
+                continue
+            args = arguments_by_tool[tool.name]
             call_started = time.perf_counter()
             try:
-                # 构建参数：从 query 中智能推断参数值
-                schema = tool.input_schema
-                args = {}
-                if "properties" in schema:
-                    props = schema["properties"]
-                    for key in schema.get("required", []):
-                        if key in props:
-                            # 根据参数名推断传入值
-                            if "query" in key or "search" in key or "input" in key:
-                                args[key] = rewritten
-                            elif key == "user_id":
-                                args[key] = int(user_id)
-                            elif key == "tenant_id":
-                                args[key] = str(tenant_id or "default")
-                            elif "order_id" in key:
-                                # 从 query 中提取订单号（WM + 数字）
-                                import re
-                                m = re.search(r"WM\d+", rewritten)
-                                args[key] = m.group(0) if m else rewritten
-                            else:
-                                args[key] = rewritten
-                    # Identity fields are supplied by the authenticated request,
-                    # never inferred from model output or filled with a global ID.
-                    if "user_id" in props:
-                        args["user_id"] = int(user_id)
-                    if "tenant_id" in props:
-                        args["tenant_id"] = str(tenant_id or "default")
-
                 result = await self.client.call_tool(tool.name, args)
                 # 带工具名前缀：供 synthesize 展示来源、供评测提取 called_tools
                 results.append(f"{tool.name}: {result}")
