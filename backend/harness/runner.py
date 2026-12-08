@@ -6,6 +6,7 @@ import asyncio
 import logging
 import os
 import math
+import time
 from collections import defaultdict
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Protocol, Tuple
@@ -309,6 +310,7 @@ class ExperimentRunner:
 
         async def run_one(case: EvalCase, repetition: int):
             async with semaphore:
+                started = time.perf_counter()
                 try:
                     async def execute_and_score():
                         result = await self.executor.execute(case, candidate, run_id, repetition)
@@ -322,6 +324,7 @@ class ExperimentRunner:
                         output={},
                         status=EvaluationStatus.TIMEOUT,
                         error=str(exc) or "Agent execution or evaluation timed out.",
+                        latency_ms=(time.perf_counter() - started) * 1000,
                     )
                     score_list = []
                 except Exception as exc:
@@ -329,6 +332,7 @@ class ExperimentRunner:
                         output={},
                         status=EvaluationStatus.INFRA_ERROR,
                         error=f"Agent executor failed: {exc}",
+                        latency_ms=(time.perf_counter() - started) * 1000,
                     )
                     score_list = []
                 self.store.save_case_result(

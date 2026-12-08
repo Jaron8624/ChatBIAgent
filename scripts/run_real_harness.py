@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -19,6 +20,7 @@ load_dotenv(PROJECT_ROOT / ".env")
 from core.orchestrator import Orchestrator  # noqa: E402
 from evaluation.evaluation import LLMJudge  # noqa: E402
 from harness.service import HarnessService  # noqa: E402
+from infra.graph_checkpointer import close_graph_checkpointer, initialize_graph_checkpointer  # noqa: E402
 
 
 def parse_args() -> argparse.Namespace:
@@ -40,7 +42,7 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-async def main() -> None:
+async def main() -> int:
     args = parse_args()
     rule = SimpleNamespace(
         rule_id=args.rule_id,
@@ -50,15 +52,22 @@ async def main() -> None:
         source_feedback="manual real-model Harness verification",
         confidence=1.0,
     )
-    service = HarnessService()
-    result = await service.evaluate_evolution_rule(
-        rule=rule,
-        orchestrator=Orchestrator(),
-        judge=LLMJudge(),
-        dataset_version_id=args.dataset_version_id,
-    )
+    await initialize_graph_checkpointer()
+    try:
+        service = HarnessService()
+        result = await service.evaluate_evolution_rule(
+            rule=rule,
+            orchestrator=Orchestrator(),
+            judge=LLMJudge(),
+            dataset_version_id=args.dataset_version_id,
+        )
+    finally:
+        await close_graph_checkpointer()
     print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0 if (result.get("gate") or {}).get("passed") is True else 1
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    loop_factory = asyncio.SelectorEventLoop if os.name == "nt" else None
+    with asyncio.Runner(loop_factory=loop_factory) as runner:
+        raise SystemExit(runner.run(main()))

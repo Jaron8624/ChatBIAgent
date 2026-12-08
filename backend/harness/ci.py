@@ -52,10 +52,43 @@ def check_latest_experiment(store: Optional[HarnessStore] = None) -> Dict[str, A
     }
 
 
-def run_ci_check(mode: str, store: Optional[HarnessStore] = None) -> Dict[str, Any]:
+def check_experiment(
+    experiment_id: str, expected_commit: str, store: Optional[HarnessStore] = None,
+) -> Dict[str, Any]:
+    registry = store or HarnessStore()
+    experiment = registry.get_experiment(experiment_id)
+    if not experiment:
+        return {"passed": False, "status": "missing_experiment", "experiment_id": experiment_id}
+    runs = experiment.get("runs", [])
+    bound = len(runs) == 2 and {run.get("role") for run in runs} == {"baseline", "candidate"}
+    if not bound or any(
+        run.get("status") != "completed"
+        or (run.get("manifest_json") or {}).get("git_sha") != expected_commit
+        or (run.get("manifest_json") or {}).get("git_dirty") is not False
+        for run in runs
+    ):
+        return {"passed": False, "status": "unverified_commit", "experiment_id": experiment_id}
+    gate = experiment.get("gate") or {}
+    return {
+        "passed": experiment.get("status") == "passed" and gate.get("passed") is True
+        and gate.get("decision") == "promote",
+        "status": experiment.get("status"),
+        "experiment_id": experiment_id,
+        "candidate_id": experiment.get("candidate_id"),
+        "gate_decision": gate.get("decision"),
+        "reasons": gate.get("reasons_json") or [],
+    }
+
+
+def run_ci_check(
+    mode: str, store: Optional[HarnessStore] = None, *,
+    experiment_id: Optional[str] = None, expected_commit: Optional[str] = None,
+) -> Dict[str, Any]:
     if mode == "preflight":
         result = run_preflight()
         return {"passed": result.get("status") == "passed", "preflight": result}
     if mode == "latest-gate":
         return check_latest_experiment(store)
-    raise ValueError("mode must be preflight or latest-gate")
+    if mode == "experiment-gate" and experiment_id and expected_commit:
+        return check_experiment(experiment_id, expected_commit, store)
+    raise ValueError("experiment-gate requires experiment_id and expected_commit")

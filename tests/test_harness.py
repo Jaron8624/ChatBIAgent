@@ -3,11 +3,13 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest.mock import Mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
 from harness.evaluators import AgentProcessEvaluator
+from harness.ci import check_experiment
 from harness.executors import InProcessAgentExecutor
 from harness.gate import GateEngine
 from harness.models import (
@@ -115,6 +117,19 @@ class HarnessStoreTests(unittest.TestCase):
         gate = GateEngine(policy).decide("exp", "cand", summary, candidate)
         self.assertFalse(gate.passed)
         self.assertTrue(any("different sample coverage" in reason for reason in gate.reasons))
+
+    def test_exact_gate_rejects_stale_or_dirty_evidence(self):
+        manifest = {"git_sha": "commit-a", "git_dirty": False}
+        runs = [{"role": role, "status": "completed", "manifest_json": dict(manifest)}
+                for role in ("baseline", "candidate")]
+        store = Mock()
+        store.get_experiment.return_value = {
+            "runs": runs, "status": "passed", "gate": {"passed": True, "decision": "promote"},
+        }
+        self.assertFalse(check_experiment("exp", "commit-b", store)["passed"])
+        self.assertTrue(check_experiment("exp", "commit-a", store)["passed"])
+        runs[1]["manifest_json"]["git_dirty"] = True
+        self.assertFalse(check_experiment("exp", "commit-a", store)["passed"])
 
     def test_gate_rejects_missing_required_metric(self):
         policy = GatePolicy(required_metrics=["case_pass_rate", "judge_overall"])
