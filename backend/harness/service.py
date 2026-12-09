@@ -165,6 +165,7 @@ class HarnessService:
         if judge is not None:
             required_metrics.append("judge_overall")
         policy = GatePolicy(
+            require_case_level_comparison=True,
             max_quality_drop=float(os.getenv("HARNESS_MAX_QUALITY_DROP", "0")),
             max_latency_ratio=float(os.getenv("HARNESS_MAX_LATENCY_RATIO", "1.15")),
             max_cost_ratio=float(os.getenv("HARNESS_MAX_COST_RATIO", "1.20")),

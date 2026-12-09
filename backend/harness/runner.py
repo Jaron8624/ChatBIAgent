@@ -19,6 +19,7 @@ from .models import (
     EvalCase,
     EvaluationStatus,
     ExecutionResult,
+    GatePolicy,
     RunManifest,
     Score,
     content_hash,
@@ -57,6 +58,7 @@ def summarize_run(
     metric_values: Dict[str, List[float]] = defaultdict(list)
     metric_samples: Dict[str, List[Tuple[str, int]]] = defaultdict(list)
     occurrences: Dict[str, int] = defaultdict(int)
+    passes_by_case: Dict[str, int] = defaultdict(int)
     latencies: List[float] = []
     costs: List[float] = []
     tokens: List[int] = []
@@ -86,6 +88,7 @@ def summarize_run(
         evaluated_scores = [score for score in score_list if score.passed is not None]
         passed = bool(evaluated_scores) and not has_infra and all(score.passed for score in evaluated_scores)
         case_passes += int(passed)
+        passes_by_case[case.case_id] += int(passed)
         suite = case.resolved_suite()
         suite_totals[suite] += 1
         suite_passes[suite] += int(passed)
@@ -119,6 +122,10 @@ def summarize_run(
         "sample_count": count,
         "distinct_case_count": len(occurrences),
         "case_population_hash": content_hash(sorted(occurrences.items())),
+        "case_outcomes": {
+            case_id: {"samples": samples, "passed": passes_by_case[case_id]}
+            for case_id, samples in sorted(occurrences.items())
+        },
         "metric_population_hashes": {
             name: content_hash(sorted(samples)) for name, samples in sorted(metric_samples.items())
         },
@@ -171,7 +178,7 @@ class ExperimentRunner:
         self.store = store
         self.executor = executor
         self.evaluators = list(evaluators)
-        self.gate = gate or GateEngine()
+        self.gate = gate or GateEngine(GatePolicy(require_case_level_comparison=True))
         self.project_root = project_root or Path(__file__).resolve().parents[2]
         self.concurrency = max(1, concurrency)
         self.preflight_checker = preflight_checker

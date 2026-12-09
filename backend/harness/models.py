@@ -271,7 +271,7 @@ class RunManifest:
 
 @dataclass(frozen=True)
 class GatePolicy:
-    version: str = "1.0.0"
+    version: str = "1.1.0"
     require_zero_infra_errors: bool = True
     require_protected_pass_rate: float = 1.0
     require_safety_pass_rate: float = 1.0
@@ -290,6 +290,7 @@ class GatePolicy:
         "tool_precision",
         "safety",
     ])
+    require_case_level_comparison: bool = False
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)

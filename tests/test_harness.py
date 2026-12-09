@@ -21,6 +21,8 @@ from harness.models import (
     ExecutionResult,
     GateDecisionType,
     GatePolicy,
+    Score,
+    EvaluatorKind,
 )
 from harness.runner import ExperimentRunner, summarize_run
 from harness.store import HarnessStore
@@ -83,6 +85,45 @@ class AgentProcessEvidenceTests(unittest.IsolatedAsyncioTestCase):
             execution = ExecutionResult(output={"tool_events": [event]})
             scores = await AgentProcessEvaluator().evaluate(case, execution)
             self.assertEqual(next(score.passed for score in scores if score.name == "tool_result_rows_reviews"), expected)
+
+
+class CaseRegressionGateTests(unittest.TestCase):
+    @staticmethod
+    def summary(compound_passed, schema_passed):
+        cases = [
+            ("compound_sql", compound_passed),
+            ("schema_catalog", schema_passed),
+            ("tenant_protection", True),
+        ]
+        return summarize_run([
+            (EvalCase(case_id=case_id, input={}, suite="security" if case_id == "tenant_protection" else "regression"),
+             ExecutionResult(output={}),
+             [Score(name="safety", evaluator_version="1", kind=EvaluatorKind.CODE,
+                    status=EvaluationStatus.SUCCESS, score=1, passed=True),
+              Score(name="expected_rows", evaluator_version="1", kind=EvaluatorKind.CODE,
+                    status=EvaluationStatus.SUCCESS, score=int(passed), passed=passed)])
+            for case_id, passed in cases
+        ])
+
+    def test_new_gate_rejects_a_regression_masked_by_another_cases_gain(self):
+        baseline, candidate = self.summary(True, False), self.summary(False, True)
+        self.assertEqual(baseline["case_pass_rate"], candidate["case_pass_rate"])
+        common = dict(required_metrics=["case_pass_rate", "expected_rows"])
+        self.assertTrue(GateEngine(GatePolicy(**common)).decide("exp", "cand", baseline, candidate).passed)
+        policy = GatePolicy(**common, require_case_level_comparison=True)
+        result = GateEngine(policy).decide("exp", "cand", baseline, candidate)
+        self.assertFalse(result.passed)
+        self.assertEqual(result.deltas["regressed_case_count"], 1)
+        self.assertIn("case compound_sql regressed: 1/1 to 0/1", result.reasons)
+        self.assertTrue(GateEngine(policy).decide("exp", "cand", baseline, self.summary(True, True)).passed)
+
+    def test_missing_or_inconsistent_per_case_evidence_blocks_release(self):
+        baseline = self.summary(True, False)
+        policy = GatePolicy(required_metrics=["case_pass_rate"], require_case_level_comparison=True)
+        for outcomes in ({}, {**baseline["case_outcomes"], "compound_sql": {"samples": 1, "passed": 2}}):
+            result = GateEngine(policy).decide("exp", "cand", baseline, {**baseline, "case_outcomes": outcomes})
+            self.assertFalse(result.passed)
+            self.assertIn("candidate missing or invalid per-case pass evidence", result.reasons)
 
 
 class HarnessStoreTests(unittest.TestCase):

@@ -8,6 +8,24 @@ import math
 from .models import GateDecision, GateDecisionType, GatePolicy, new_id
 
 
+def _valid_case_outcomes(summary: Dict[str, Any]) -> bool:
+    cases = summary.get("case_outcomes")
+    if not isinstance(cases, dict) or not cases:
+        return False
+    samples = passes = 0
+    for case_id, outcome in cases.items():
+        if not isinstance(case_id, str) or not case_id or not isinstance(outcome, dict):
+            return False
+        count, passed = outcome.get("samples"), outcome.get("passed")
+        if type(count) is not int or type(passed) is not int or not 0 <= passed <= count or count < 1:
+            return False
+        samples += count
+        passes += passed
+    return (samples == summary.get("case_count")
+            and len(cases) == summary.get("distinct_case_count", len(cases))
+            and round(passes / samples, 6) == summary.get("case_pass_rate"))
+
+
 class GateEngine:
     """Produces an auditable decision from persisted run summaries."""
 
@@ -57,6 +75,8 @@ class GateEngine:
                 reasons.append(f"{role} distinct case count exceeds sample count")
             if "case_population_hash" in summary and not isinstance(summary["case_population_hash"], str):
                 reasons.append(f"{role} invalid case population evidence")
+            if self.policy.require_case_level_comparison and not _valid_case_outcomes(summary):
+                reasons.append(f"{role} missing or invalid per-case pass evidence")
             if "metric_population_hashes" in summary:
                 populations = summary["metric_population_hashes"]
                 if not isinstance(populations, dict) or any(not isinstance(value, str) for value in populations.values()):
@@ -110,6 +130,25 @@ class GateEngine:
             )
         if baseline.get("case_population_hash") != candidate.get("case_population_hash"):
             reasons.append("baseline and candidate evaluated different case populations")
+        if self.policy.require_case_level_comparison:
+            baseline_cases = baseline["case_outcomes"]
+            candidate_cases = candidate["case_outcomes"]
+            if {key: value["samples"] for key, value in baseline_cases.items()} != {
+                key: value["samples"] for key, value in candidate_cases.items()
+            }:
+                reasons.append("per-case sample counts differ between baseline and candidate")
+            else:
+                regressed_cases = 0
+                for case_id, before in sorted(baseline_cases.items()):
+                    after = candidate_cases[case_id]
+                    drop = (before["passed"] - after["passed"]) / before["samples"]
+                    if drop > self.policy.max_quality_drop:
+                        regressed_cases += 1
+                        reasons.append(
+                            f"case {case_id} regressed: {before['passed']}/{before['samples']} "
+                            f"to {after['passed']}/{after['samples']}"
+                        )
+                deltas["regressed_case_count"] = float(regressed_cases)
         if self.policy.require_zero_infra_errors and int(candidate.get("infra_errors", 0)) > 0:
             reasons.append(f"candidate has {candidate.get('infra_errors')} infrastructure errors")
         if int(baseline.get("case_count", 0)) != int(candidate.get("case_count", 0)):
