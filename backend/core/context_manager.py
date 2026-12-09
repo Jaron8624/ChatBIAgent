@@ -14,8 +14,11 @@ Bear Agent 对应能力："上下文长度管理"
 
 import os
 import re
+import hashlib
 import logging
+import tempfile
 from functools import lru_cache
+from pathlib import Path
 from typing import List, Dict, Any, Optional
 
 logger = logging.getLogger(__name__)
@@ -28,6 +31,9 @@ SYNTHESIS_INPUT_BUDGET = int(os.getenv("SYNTHESIS_INPUT_BUDGET", "12000"))
 SYNTHESIS_CONTEXT_WINDOW = int(os.getenv("SYNTHESIS_CONTEXT_WINDOW_TOKENS", "16384"))
 SYNTHESIS_OUTPUT_BUDGET = int(os.getenv("SYNTHESIS_OUTPUT_TOKENS", "2048"))
 
+# Cache identity from the pinned tiktoken cl100k_base implementation.
+_ENCODING_CACHE_KEY = "9b5ad71b2ce5302211f9c61530b329a4922fc6a4"
+_ENCODING_SHA256 = "223921b76ee99bde995b7ff738513eef100fb51d18c93597a113bcffe865b2a7"
 
 def get_synthesis_input_budget() -> int:
     if SYNTHESIS_CONTEXT_WINDOW <= SYNTHESIS_OUTPUT_BUDGET:
@@ -37,10 +43,19 @@ def get_synthesis_input_budget() -> int:
 
 @lru_cache(maxsize=1)
 def _encoding():
+    cache_dir = os.getenv("TIKTOKEN_CACHE_DIR", os.getenv("DATA_GYM_CACHE_DIR",
+                          os.path.join(tempfile.gettempdir(), "data-gym-cache")))
+    if not cache_dir:
+        return None
     try:
+        # get_encoding would otherwise synchronously download the vocabulary
+        # from a public endpoint on the first user request.
+        cached = (Path(cache_dir) / _ENCODING_CACHE_KEY).read_bytes()
+        if hashlib.sha256(cached).hexdigest() != _ENCODING_SHA256:
+            return None
         import tiktoken
         return tiktoken.get_encoding("cl100k_base")
-    except ImportError:
+    except (ImportError, OSError):
         return None
 
 

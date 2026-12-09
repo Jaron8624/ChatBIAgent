@@ -9,6 +9,12 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt --index-url "$PIP_INDEX_URL" \
     && pip check
 
+# Preload the optional tokenizer vocabulary at build time, with a hard time limit.
+# When the vocabulary is unavailable the request path estimates locally from UTF-8.
+ENV TIKTOKEN_CACHE_DIR=/opt/nexusmind/tokenizer
+RUN timeout 30s python -c 'import tiktoken; tiktoken.get_encoding("cl100k_base")' \
+    || echo 'Tokenizer preload unavailable; the runtime will use offline estimation.'
+
 # 拷贝业务代码
 COPY backend/ ./backend/
 COPY scripts/ ./scripts/

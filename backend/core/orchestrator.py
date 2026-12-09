@@ -1869,15 +1869,17 @@ class Orchestrator:
 
         # ===== 上下文压缩：防止窗口被撑爆 =====
         if messages:
-            compress_llm = create_chat_model(
-                model_name=os.getenv("AGENT_BASE_MODEL", "qwen-plus"),
-                temperature=0.1,
-            )
             from core.context_store import context_identity
             with context_identity(user_id, tenant_id, resumed_sid):
                 if user_id <= 0:
-                    messages = session_mgr._fit_session_budget(messages)
+                    from infra.tracing import span_scope
+                    with span_scope("context.budget", stage="context"):
+                        messages = session_mgr._fit_session_budget(messages)
                 else:
+                    compress_llm = create_chat_model(
+                        model_name=os.getenv("AGENT_BASE_MODEL", "qwen-plus"),
+                        temperature=0.1,
+                    )
                     messages = await traced_await("context.compress", session_mgr.compress_if_needed(
                         resumed_sid, messages, llm_client=compress_llm), stage="context")
 

@@ -16,6 +16,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 from core import context_store
 from core.context_manager import (
     ToolResultTruncator,
+    _ENCODING_CACHE_KEY,
+    _encoding,
     fit_prompt_context,
     get_synthesis_input_budget,
 )
@@ -94,6 +96,19 @@ class ContextStoreSafetyTests(unittest.TestCase):
                 self.store.read(ref)
             with self.assertRaises(PermissionError):
                 context_store.require_tool_identity()
+
+
+class OfflineTokenizerTests(unittest.TestCase):
+    def test_missing_or_corrupt_cache_never_invokes_download_path(self):
+        self.addCleanup(_encoding.cache_clear)
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"TIKTOKEN_CACHE_DIR": directory}):
+            with patch("tiktoken.get_encoding", side_effect=AssertionError("download path invoked")):
+                _encoding.cache_clear()
+                self.assertGreater(ToolResultTruncator.estimate_tokens("查询订单总数"), 0)
+                self.assertIsNone(_encoding())
+                (Path(directory) / _ENCODING_CACHE_KEY).write_bytes(b"corrupt")
+                _encoding.cache_clear()
+                self.assertIsNone(_encoding())
 
 
 class ContextBudgetTests(unittest.TestCase):
