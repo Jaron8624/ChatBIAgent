@@ -378,6 +378,7 @@ class MCPToolRouter:
                 side_effect=t.get("side_effect", "unknown"),
             )
             for t in tools_data
+            if t["name"] != "search_knowledge_base"
         ]
 
         arguments_by_tool = {}

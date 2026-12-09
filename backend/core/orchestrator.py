@@ -349,9 +349,7 @@ class Orchestrator:
 
     def __init__(self):
         self.intent_recognizer = IntentRecognizer()
-        self.rag_agent = RAGAgent()
         self.memory_agent = MemoryAgent()
-        self.explore_agent = ExploreAgent()
         self.plan_agent = PlanAgent()
         self.reflection_agent = ReflectionAgent()
         self.direct_agent = DirectAgent()
@@ -817,15 +815,9 @@ class Orchestrator:
         await self._emit(session_id, "node_complete", {"node": "supervisor", "latency_ms": round(latency, 1), "intent": intent})
         return {"intent": intent, "intent_confidence": confidence}
 
-    async def _rag_node(self, state: AgentState) -> Dict[str, Any]:
-        await self._emit(state.get("session_id", ""), "node_start", {"node": "rag_agent"})
-        start = time.time()
-        result = await self.rag_agent.process(state)
-        latency = (time.time() - start) * 1000
-        self.monitor.record("rag_agent", latency, True, tokens=0)
-        preview = result.get("rag_result", "")[:120] if result.get("rag_result") else ""
-        await self._emit(state.get("session_id", ""), "node_complete", {"node": "rag_agent", "latency_ms": round(latency, 1), "preview": preview})
-        return result
+    async def _rag_node(self, state: AgentState, config: RunnableConfig = None) -> Dict[str, Any]:
+        # Preserve the node name for existing graph checkpoints.
+        return await self._react_node({**state, "intent": "knowledge_rag"}, config)
 
     async def _memory_node(self, state: AgentState) -> Dict[str, Any]:
         await self._emit(state.get("session_id", ""), "node_start", {"node": "memory_agent"})
@@ -881,12 +873,17 @@ class Orchestrator:
         Supervisor 快速路径。
         """
         start = time.time()
+        await self._emit(state.get("session_id", ""), "node_start", {"node": "react_loop"})
         try:
             if self.react_agent is None:
                 self.react_agent = ReActAgent()
 
             # 懒加载外部 MCP Server（修复：ReAct 节点之前漏了这步）
-            await self._load_external_mcp_pool()
+            task = describe_task(state.get("rewritten_query") or state["query"])
+            knowledge_only = state.get("intent") == "knowledge_rag" and len(task.steps) == 1
+            authenticated = bool(state.get("user_id", 0) > 0)
+            if not knowledge_only:
+                await self._load_external_mcp_pool()
 
             # 工具池：从 MCP Server 取全部已注册工具
             tools_data = await self.mcp_router.client.list_tools()
@@ -899,6 +896,8 @@ class Orchestrator:
                     side_effect=t.get("side_effect", "unknown"),
                 )
                 for t in tools_data
+                if (not knowledge_only or t["name"] in {"search_knowledge_base", "recall_context"})
+                and (authenticated or t["name"] != "search_knowledge_base")
             ]
 
             previous = state.get("previous_tool_evidence") or []
@@ -935,7 +934,7 @@ class Orchestrator:
             history = list(state.get("messages", []))
 
             react_result = None
-            if enabled('ORCHESTRATOR_COMPILED_WORKERS'):
+            if not knowledge_only and enabled('ORCHESTRATOR_COMPILED_WORKERS'):
                 from core.semantic_sequence import run_sequence
                 from chatbi.sql_guard import SQLGuardPipeline
                 react_result = await run_sequence(state['query'], SQLGuardPipeline(max_repair_rounds=0).run,
@@ -944,7 +943,7 @@ class Orchestrator:
             if react_result is None:
                 from chatbi.semantic_layer import get_query_metric_context
                 react_result = await self.react_agent.run(
-                query=state["query"],
+                query=(state.get("rewritten_query") or state["query"]) if knowledge_only else state["query"],
                 tools=tool_defs,
                 tool_executor=executor,
                 conversation_history=history,
@@ -954,8 +953,13 @@ class Orchestrator:
                 evidence_index=json.dumps([{"call_id": item.get("call_id"), "tool": item.get("tool"),
                     "args": item.get("args"), "queried_at": item.get("finished_at")}
                     for item in previous], ensure_ascii=False) if previous else "",
-                plan_steps=state.get("plan_steps") or list(describe_task(state["query"]).steps),
+                plan_steps=state.get("plan_steps") or list(task.steps),
                 metric_context=get_query_metric_context(state["query"]),
+                **({"max_iterations": 4, "tool_guidance": (
+                    "内部规定需要来源时自行调用知识库工具。证据不足时可换关键词复查。"
+                    "只引用工具实际返回的内容。未查到证据时明确说明，禁止编造内部规则。"
+                    if authenticated else "当前请求无权访问私有知识库。遇到内部资料问题，说明访问限制，不要猜测。"
+                )} if knowledge_only else {}),
             )
             latency = (time.time() - start) * 1000
             self.monitor.record("react_loop", latency,
@@ -1050,13 +1054,8 @@ class Orchestrator:
                 worker_events.extend(self.mcp_router.last_tool_events)
                 return "\n".join(results) if results else "[未查到数据]"
 
-            async def schema_worker(q: str) -> str:
-
-                return await execute_retrieval(
-                "search_knowledge_base",
-                    query=q,
-                    context=_retrieval_context(state, top_k=5),
-                )
+            async def schema_worker(_query: str) -> str:
+                return await self.mcp_router.client.call_tool("get_table_schema", {})
 
             async def memory_worker(q: str) -> str:
 
@@ -1219,18 +1218,10 @@ class Orchestrator:
             return {"compile_status": "llm_fallback", "error_info": f"语义编译降级: {exc}"}
 
     async def _retrieve_all_node(self, state: AgentState) -> Dict[str, Any]:
-        """并行检索节点：同时执行 RAG + Memory + MCP，总耗时 = max(各节点耗时)"""
+        """兼容旧图节点，知识库只由 Agent 显式调用。"""
         sid = state.get("session_id", "")
         await self._emit(sid, "node_start", {"node": "retrieve_all"})
         start = time.time()
-
-        @traced_operation("retrieval.rag", stage="rag_agent")
-        async def run_rag() -> Dict[str, Any]:
-            try:
-                return await self.rag_agent.process(state)
-            except Exception as e:
-                logger.warning(f"RAG 并行检索失败: {e}")
-                return {"rag_result": "", "error_info": str(e)}
 
         @traced_operation("retrieval.memory", stage="memory_agent")
         async def run_memory() -> Dict[str, Any]:
@@ -1256,8 +1247,7 @@ class Orchestrator:
                 logger.warning(f"MCP 并行检索失败: {e}")
                 return {"mcp_results": [], "error_info": str(e)}
 
-        # 并行执行三路检索
-        rag_res, mem_res, mcp_res = await asyncio.gather(run_rag(), run_memory(), run_mcp())
+        mem_res, mcp_res = await asyncio.gather(run_memory(), run_mcp())
 
         latency = (time.time() - start) * 1000
         self.monitor.record("retrieve_all", latency, True, tokens=0)
@@ -1267,7 +1257,7 @@ class Orchestrator:
         })
 
         # 合并结果（去重 key）
-        merged = {**rag_res, **mem_res, **mcp_res}
+        merged = {**mem_res, **mcp_res}
         return merged
 
     async def _reflection_node(self, state: AgentState) -> Dict[str, Any]:
@@ -1510,15 +1500,9 @@ class Orchestrator:
         await self._emit(state.get("session_id", ""), "node_complete", {"node": "direct", "latency_ms": round(latency, 1)})
         return result
 
-    async def _explore_node(self, state: AgentState) -> Dict[str, Any]:
-        """Explore 节点：广泛检索"""
-        await self._emit(state.get("session_id", ""), "node_start", {"node": "explore"})
-        start = time.time()
-        result = await self.explore_agent.process(state)
-        latency = (time.time() - start) * 1000
-        self.monitor.record("explore", latency, True, tokens=0)
-        await self._emit(state.get("session_id", ""), "node_complete", {"node": "explore", "latency_ms": round(latency, 1)})
-        return result
+    async def _explore_node(self, state: AgentState, config: RunnableConfig = None) -> Dict[str, Any]:
+        # Preserve the node name for runs saved before exploration used the tool loop.
+        return await self._react_node(state, config)
 
     async def _plan_node(self, state: AgentState) -> Dict[str, Any]:
         """Plan 节点：任务拆解（Plan with SOTA 模式）
@@ -1586,6 +1570,8 @@ class Orchestrator:
         describe_only = plan_only(state.get('query')) or plan_only(query)
         if describe_only:
             return 'plan'
+        if intent == "knowledge_rag" or "knowledge" in task.sources:
+            return "react"
         if len(task.steps)>1 and intent not in {'greeting','chitchat','safety_review'}:
             return 'react' if task.dependency=='sequential' else 'coordinate'
         if intent == 'complex_task':
@@ -1620,12 +1606,8 @@ class Orchestrator:
         if perf_route:
             logger.info(f"性能路由建议: {perf_route}")
 
-        if intent in ("knowledge_rag", "complex_task"):
-            if enabled('ORCHESTRATOR_TARGETED_RETRIEVAL') and intent=='knowledge_rag' and len(task.steps)==1:
-                return 'rag'
-            return "retrieve_all"
-        elif intent == "explore_research":
-            return "explore"
+        if intent == "explore_research":
+            return "react"
         elif intent == "memory_query":
             return "memory" if enabled('ORCHESTRATOR_TARGETED_RETRIEVAL') else "retrieve_all"
         elif intent == "schema_query":

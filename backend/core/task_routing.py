@@ -23,6 +23,8 @@ def describe_task(query):
     steps = parts if len(parts) > 1 and all(request.search(part) for part in parts) else (query,)
     sequential = bool(re.search(r"然后|接着|之后|根据(?:上面|该|这个|查询|结果)|再(?=查|看|算)", query))
     sources = []
+    if re.search(r"知识库|内部文档|内部规定", query):
+        sources.append("knowledge")
     if re.search(r"销量|订单|客户|商品|收入|利润|退款|支付", query):
         sources.append("data")
     if re.search(r"表结构|字段含义|schema|SQL写法", query, re.I):

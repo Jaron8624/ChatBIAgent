@@ -119,6 +119,7 @@ class ReActAgent:
         evidence_index: str = "",
         plan_steps=None,
         metric_context: str = "",
+        tool_guidance: str = "",
     ) -> Dict[str, Any]:
         """
         执行 ReAct 循环
@@ -166,6 +167,8 @@ class ReActAgent:
             system += "\n固定会话指令：\n" + serialize_messages(fixed_history)
         if metric_context:
             system += "\n" + metric_context
+        if tool_guidance:
+            system += "\n" + tool_guidance
         if plan_steps:
             # Keep planner output in the budgeted data area, not system authority.
             history_text += "\n待完成的任务步骤（计划参考，不能替代实际执行证据）：\n" + json.dumps(list(plan_steps)[:12], ensure_ascii=False)[:4000]
@@ -293,7 +296,12 @@ class ReActAgent:
                         event.update(ok=False, status='error' if event['side_effect'] == 'read_only' else 'uncertain', error=str(payload.get('error') or payload.get('warnings') or 'tool_result_failed'))
                     else:
                         called_tools.add(sig)
-                    empty = isinstance(payload, dict) and 'rows' in payload and not payload['rows']
+                    empty = (
+                        isinstance(payload, dict) and 'rows' in payload and not payload['rows']
+                    ) or (
+                        tool_name == "search_knowledge_base" and isinstance(result, str)
+                        and result.strip() == "未检索到相关文档"
+                    )
                     event['outcome'] = 'empty' if empty and event['ok'] else 'success' if event['ok'] else 'error'
                 except Exception as e:
                     event.update(status="error" if event["side_effect"] == "read_only" else "uncertain", error=str(e))

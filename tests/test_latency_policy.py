@@ -55,7 +55,7 @@ class Routing(unittest.TestCase):
 
     def test_knowledge_uses_only_knowledge(self):
         with patch.dict(os.environ,{'ORCHESTRATOR_TARGETED_RETRIEVAL':'true'}):
-            self.assertEqual(self.agent._route_decision({'query':'解释退款观察期定义','intent':'knowledge_rag'}),'rag')
+            self.assertEqual(self.agent._route_decision({'query':'解释退款观察期定义','intent':'knowledge_rag'}),'react')
 
     def test_memory_uses_only_memory(self):
         self.assertEqual(self.agent._route_decision({'query':'我的偏好是什么','intent':'memory_query'}),'memory')
@@ -64,9 +64,14 @@ class Routing(unittest.TestCase):
         self.assertEqual(Orchestrator._plan_decision({'query':'只要计划，不要执行','intent':'complex_task'}),'describe')
         self.assertEqual(Orchestrator._plan_decision({'query':'查询订单再查销售额','intent':'complex_task'}),'execute')
 
-    def test_rollback_flag_restores_aggregate_retrieval(self):
+    def test_legacy_retrieval_flag_does_not_force_document_lookup(self):
         with patch.dict(os.environ,{'ORCHESTRATOR_TARGETED_RETRIEVAL':'false'}):
-            self.assertEqual(self.agent._route_decision({'query':'解释退款观察期定义','intent':'knowledge_rag'}),'retrieve_all')
+            self.assertEqual(self.agent._route_decision({'query':'解释退款观察期定义','intent':'knowledge_rag'}),'react')
+
+    def test_mixed_document_and_data_uses_tool_loop(self):
+        self.assertEqual(self.agent._route_decision({
+            'query': '查询订单量，同时解释知识库里的退款规则', 'intent': 'data_query',
+        }), 'react')
 
 
 class Review(unittest.IsolatedAsyncioTestCase):
