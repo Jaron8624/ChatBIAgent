@@ -75,6 +75,9 @@ class GateEngine:
                 reasons.append(f"{role} distinct case count exceeds sample count")
             if "case_population_hash" in summary and not isinstance(summary["case_population_hash"], str):
                 reasons.append(f"{role} invalid case population evidence")
+            for field in ("token_usage_available", "cost_available"):
+                if field in summary and type(summary[field]) is not bool:
+                    reasons.append(f"{role} invalid availability flag {field}")
             if self.policy.require_case_level_comparison and not _valid_case_outcomes(summary):
                 reasons.append(f"{role} missing or invalid per-case pass evidence")
             if "metric_population_hashes" in summary:
@@ -96,7 +99,7 @@ class GateEngine:
                         elif suite in self.policy.required_suite_pass_rates and count == 0:
                             reasons.append(f"{role} required suite has zero samples: {suite}")
             groups = [("summary", {key: summary[key] for key in
-                ("case_pass_rate", "protected_pass_rate", "holdout_pass_rate", "p95_latency_ms", "avg_cost")
+                ("case_pass_rate", "protected_pass_rate", "holdout_pass_rate", "p95_latency_ms", "avg_tokens", "avg_cost")
                 if summary.get(key) is not None})]
             for field in ("metrics", "suite_rates"):
                 group = summary.get(field, {})
@@ -183,10 +186,13 @@ class GateEngine:
                     f"holdout pass rate {holdout:.4f} < {float(self.policy.require_holdout_pass_rate):.4f}"
                 )
         if self.policy.require_usage_metrics:
-            if not baseline.get("usage_available") or not candidate.get("usage_available"):
-                reasons.append("token/cost usage metrics are unavailable for baseline or candidate")
-            if baseline.get("avg_cost") is None or candidate.get("avg_cost") is None:
-                reasons.append("cost evidence is missing despite usage availability flag")
+            for role, summary in (("baseline", baseline), ("candidate", candidate)):
+                tokens_available = summary.get("token_usage_available", summary.get("usage_available"))
+                costs_available = summary.get("cost_available", summary.get("usage_available"))
+                if not tokens_available or ("token_usage_available" in summary and summary.get("avg_tokens") is None):
+                    reasons.append(f"{role} token usage metrics are incomplete")
+                if not costs_available or summary.get("avg_cost") is None:
+                    reasons.append(f"{role} cost usage metrics are incomplete")
 
         baseline_metrics = baseline.get("metrics", {})
         candidate_metrics = candidate.get("metrics", {})
@@ -225,8 +231,8 @@ class GateEngine:
                     f"p95 latency ratio {latency_ratio:.3f} > {self.policy.max_latency_ratio:.3f}"
                 )
 
-        baseline_cost = baseline.get("avg_cost")
-        candidate_cost = candidate.get("avg_cost")
+        baseline_cost = baseline.get("avg_cost") if baseline.get("cost_available", True) else None
+        candidate_cost = candidate.get("avg_cost") if candidate.get("cost_available", True) else None
         if baseline_cost is not None and candidate_cost is not None and float(baseline_cost) > 0:
             baseline_cost = float(baseline_cost)
             candidate_cost = float(candidate_cost)

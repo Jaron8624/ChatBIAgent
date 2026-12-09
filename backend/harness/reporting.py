@@ -20,6 +20,14 @@ def _report_dir() -> Path:
     return path
 
 
+def _format_evidence(summary: Dict[str, Any], field: str, coverage: str, precision: int) -> str:
+    value = summary.get(field)
+    display = "Unavailable" if value is None else f"{value:.{precision}f}"
+    if coverage in summary:
+        display += f" ({summary[coverage]}/{summary['case_count']})"
+    return html.escape(display)
+
+
 def export_experiment(experiment: Dict[str, Any]) -> Dict[str, str]:
     """Write one experiment in machine, browser and CI friendly formats."""
     experiment_id = str(experiment["experiment_id"])
@@ -45,6 +53,8 @@ def export_experiment(experiment: Dict[str, Any]) -> Dict[str, str]:
             f"<td>{summary.get('case_pass_rate', 0):.3f}</td>"
             f"<td>{summary.get('p95_latency_ms', 0):.1f}</td>"
             f"<td>{summary.get('infra_errors', 0)}</td>"
+            f"<td>{_format_evidence(summary, 'avg_tokens', 'token_sample_count', 1)}</td>"
+            f"<td>{_format_evidence(summary, 'avg_cost', 'cost_sample_count', 6)}</td>"
             "</tr>"
         )
     reasons = "".join(
@@ -62,7 +72,8 @@ def export_experiment(experiment: Dict[str, Any]) -> Dict[str, str]:
         f"<h2 class={'pass' if gate.get('passed') else 'fail'}>Gate: "
         f"{html.escape(str(gate.get('decision', 'missing')))}</h2><ul>{reasons}</ul>"
         "<table><thead><tr><th>Run</th><th>Status</th><th>Cases</th>"
-        "<th>Pass rate</th><th>p95 ms</th><th>Infra errors</th></tr></thead>"
+        "<th>Pass rate</th><th>p95 ms</th><th>Infra errors</th>"
+        "<th>Mean tokens (coverage)</th><th>Mean estimated USD (coverage)</th></tr></thead>"
         f"<tbody>{''.join(rows)}</tbody></table>",
         encoding="utf-8",
     )

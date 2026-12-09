@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextvars
+import math
 import os
 import time
 import threading
@@ -23,8 +24,11 @@ _active_tracker: contextvars.ContextVar[Optional["UsageTracker"]] = contextvars.
 
 def _number(value: Any) -> Optional[float]:
     try:
-        return None if value is None else float(value)
-    except (TypeError, ValueError):
+        if value is None or isinstance(value, bool):
+            return None
+        number = float(value)
+        return number if math.isfinite(number) and number >= 0 else None
+    except (TypeError, ValueError, OverflowError):
         return None
 
 

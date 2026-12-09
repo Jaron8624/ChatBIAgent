@@ -223,13 +223,14 @@ class PreflightChecker:
         )
 
     def _pricing_check(self) -> PreflightCheck:
-        input_price = os.getenv("LLM_INPUT_USD_PER_1K", "").strip()
-        output_price = os.getenv("LLM_OUTPUT_USD_PER_1K", "").strip()
-        configured = bool(input_price and output_price)
+        from infra.llm_usage import UsageTracker
+
+        pricing = UsageTracker()
+        configured = pricing.input_price is not None and pricing.output_price is not None
         return PreflightCheck(
             "llm_pricing", configured or not self.require_usage_metrics,
             required=self.require_usage_metrics,
-            detail="input/output pricing configured" if configured else "LLM_INPUT_USD_PER_1K or LLM_OUTPUT_USD_PER_1K is missing",
+            detail="input/output pricing configured" if configured else "LLM_INPUT_USD_PER_1K or LLM_OUTPUT_USD_PER_1K is missing or invalid",
             metadata={"configured": configured, "pricing_version": os.getenv("LLM_PRICING_VERSION", "")},
         )
 

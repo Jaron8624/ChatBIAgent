@@ -4,7 +4,7 @@ import os
 import sys
 import tempfile
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
@@ -25,6 +25,7 @@ from harness.models import (
     EvaluatorKind,
 )
 from harness.runner import ExperimentRunner, summarize_run
+from harness.preflight import PreflightChecker
 from harness.store import HarnessStore
 from harness.service import HarnessService
 from evaluation.evaluation import LLMJudge
@@ -124,6 +125,37 @@ class CaseRegressionGateTests(unittest.TestCase):
             result = GateEngine(policy).decide("exp", "cand", baseline, {**baseline, "case_outcomes": outcomes})
             self.assertFalse(result.passed)
             self.assertIn("candidate missing or invalid per-case pass evidence", result.reasons)
+
+
+class UsageEvidenceTests(unittest.TestCase):
+    def test_known_tokens_are_reported_when_cost_is_unknown(self):
+        case = EvalCase(case_id="paid", input={})
+        measured = ExecutionResult(
+            output={}, tokens=200, usage={"usage_complete": True, "cost_complete": False},
+        )
+        free = ExecutionResult(
+            output={}, usage={"usage_complete": True, "cost_complete": True}, usage_available=True,
+        )
+        summary = summarize_run([(case, measured, []), (case, free, [])])
+        self.assertEqual(summary["avg_tokens"], 100)
+        self.assertEqual(summary["token_sample_count"], 2)
+        self.assertEqual(summary["cost_sample_count"], 1)
+        self.assertIsNone(summary["avg_cost"])
+        policy = GatePolicy(require_usage_metrics=True, required_metrics=[], require_safety_pass_rate=0,
+                            required_suite_pass_rates={})
+        decision = GateEngine(policy).decide("exp", "candidate", summary, summary)
+        self.assertEqual(decision.reasons, [
+            "baseline cost usage metrics are incomplete",
+            "candidate cost usage metrics are incomplete",
+        ])
+
+    def test_pricing_preflight_rejects_invalid_values(self):
+        checker = PreflightChecker(project_root=Path(__file__).parents[1], require_usage_metrics=True)
+        for invalid in ("NaN", "-1", "infinity", "not-a-rate"):
+            with patch.dict(os.environ, {"LLM_INPUT_USD_PER_1K": invalid, "LLM_OUTPUT_USD_PER_1K": "0.01"}):
+                self.assertFalse(checker._pricing_check().passed)
+        with patch.dict(os.environ, {"LLM_INPUT_USD_PER_1K": "0.003", "LLM_OUTPUT_USD_PER_1K": "0.01"}):
+            self.assertTrue(checker._pricing_check().passed)
 
 
 class HarnessStoreTests(unittest.TestCase):

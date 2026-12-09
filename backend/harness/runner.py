@@ -70,16 +70,16 @@ def summarize_run(
     suite_passes: Dict[str, int] = defaultdict(int)
     holdout_total = 0
     holdout_passes = 0
-    usage_samples = 0
 
     for case, execution, score_list in rows:
         occurrences[case.case_id] += 1
         sample = (case.case_id, occurrences[case.case_id])
         latencies.append(float(execution.latency_ms))
-        if execution.usage_available:
-            costs.append(float(execution.cost))
+        usage = execution.usage
+        if usage.get("usage_complete", execution.usage_available) is True:
             tokens.append(int(execution.tokens))
-            usage_samples += 1
+        if usage.get("cost_complete", execution.usage_available) is True:
+            costs.append(float(execution.cost))
         has_infra = execution.status != EvaluationStatus.SUCCESS or any(
             score.status != EvaluationStatus.SUCCESS for score in score_list
         )
@@ -141,9 +141,13 @@ def summarize_run(
         "avg_latency_ms": round(sum(latencies) / len(latencies), 3) if latencies else 0.0,
         "p95_latency_ms": round(_percentile(latencies, 0.95), 3),
         "avg_tokens": round(sum(tokens) / len(tokens), 3) if tokens else None,
-        "avg_cost": round(sum(costs) / len(costs), 8) if costs else None,
-        "usage_available": bool(count and usage_samples == count),
-        "usage_sample_count": usage_samples,
+        "avg_cost": round(sum(costs) / len(costs), 8) if count and len(costs) == count else None,
+        "token_usage_available": bool(count and len(tokens) == count),
+        "cost_available": bool(count and len(costs) == count),
+        "token_sample_count": len(tokens),
+        "cost_sample_count": len(costs),
+        "usage_available": bool(count and len(tokens) == len(costs) == count),
+        "usage_sample_count": len(costs),
         "suite_rates": {
             name: round(suite_passes[name] / total, 6) if total else 0.0
             for name, total in sorted(suite_totals.items())

@@ -271,7 +271,7 @@ class RunManifest:
 
 @dataclass(frozen=True)
 class GatePolicy:
-    version: str = "1.1.0"
+    version: str = "1.2.0"
     require_zero_infra_errors: bool = True
     require_protected_pass_rate: float = 1.0
     require_safety_pass_rate: float = 1.0
