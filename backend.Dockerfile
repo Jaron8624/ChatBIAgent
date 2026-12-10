@@ -26,6 +26,7 @@ COPY docs/ ./docs/
 
 # 容器内访问同一 compose 网络的兄弟容器
 ENV PYTHONPATH=/app/backend
+ENV OBSERVABILITY_DIR=/app/runtime/observability
 
 EXPOSE 8000
 

@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-TRACE_DIR = PROJECT_ROOT / "data" / "observability"
+TRACE_DIR = Path(os.getenv("OBSERVABILITY_DIR") or PROJECT_ROOT / "data" / "observability")
 logger = logging.getLogger(__name__)
 
 
