@@ -7,10 +7,45 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT / "backend"))
 
 from rag.knowledeg_base_manager import KnowledgeBaseManager
-from rag.embedding_provider import embed_query_with_fallback
+from rag.embedding_provider import (LocalEmbeddings, embed_query_with_fallback, get_embeddings,
+                                    resolve_embedding_base_url)
+
+
+class EmbeddingEndpointTests(unittest.TestCase):
+    def test_alibaba_workspace_legacy_path_uses_embedding_endpoint(self):
+        with patch.dict('os.environ', {'EMBEDDING_BASE_URL': 'https://ws-test.cn-beijing.maas.aliyuncs.com/api/v1/'}):
+            self.assertEqual(resolve_embedding_base_url('openai_compatible'),
+                             'https://ws-test.cn-beijing.maas.aliyuncs.com/compatible-mode/v1')
+
+    def test_other_compatible_endpoint_path_is_preserved(self):
+        url = 'https://example.invalid/api/v1'
+        with patch.dict('os.environ', {'EMBEDDING_BASE_URL': url}):
+            self.assertEqual(resolve_embedding_base_url('openai_compatible'), url)
+
+    def test_ollama_does_not_use_a_configured_cloud_key(self):
+        with patch.dict('os.environ', {'EMBEDDING_PROVIDER': 'ollama',
+                        'EMBEDDING_API_KEY': 'cloud-key', 'DASHSCOPE_API_KEY': 'legacy-key'}, clear=True):
+            with patch('langchain_openai.OpenAIEmbeddings') as embeddings:
+                get_embeddings()
+        self.assertEqual(embeddings.call_args.kwargs['api_key'], 'ollama')
 
 
 class SparseFallbackTests(unittest.IsolatedAsyncioTestCase):
+    async def test_local_documents_and_query_use_their_own_embedding_modes(self):
+        class Vector:
+            def tolist(self):
+                return [0.4, 0.6]
+
+        with patch('rag.embedding_provider._load_fastembed') as load:
+            model = load.return_value
+            model.passage_embed.return_value = iter([Vector()])
+            model.query_embed.return_value = iter([Vector()])
+            local = LocalEmbeddings('local-model')
+            self.assertEqual(await local.aembed_documents(['source']), [[0.4, 0.6]])
+            self.assertEqual(await local.aembed_query('question'), [0.4, 0.6])
+            model.passage_embed.assert_called_once_with(['source'])
+            model.query_embed.assert_called_once_with('question')
+
     async def test_permanent_provider_rejection_does_not_retry(self):
         error = RuntimeError("provider rejected request")
         error.status_code = 400

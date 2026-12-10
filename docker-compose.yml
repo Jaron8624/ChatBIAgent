@@ -102,6 +102,7 @@ services:
       dockerfile: backend.Dockerfile
       args:
         PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.org/simple}
+        INSTALL_LOCAL_EMBEDDINGS: ${INSTALL_LOCAL_EMBEDDINGS:-0}
     image: nexusmind-backend:local
     env_file: .env
     environment:
@@ -141,6 +142,9 @@ services:
     build:
       context: .
       dockerfile: backend.Dockerfile
+      args:
+        PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.org/simple}
+        INSTALL_LOCAL_EMBEDDINGS: ${INSTALL_LOCAL_EMBEDDINGS:-0}
     image: nexusmind-backend:local
     command: ["python", "-m", "rag.upload_worker"]
     env_file: .env
@@ -180,6 +184,9 @@ services:
     build:
       context: .
       dockerfile: backend.Dockerfile
+      args:
+        PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.org/simple}
+        INSTALL_LOCAL_EMBEDDINGS: ${INSTALL_LOCAL_EMBEDDINGS:-0}
     command: ["python", "/app/scripts/migrate_database.py"]
     env_file: .env
     environment:

@@ -47,7 +47,7 @@ def index_configuration(dimension, kind):
     defaults = _PROVIDER_DEFAULTS.get(provider, {})
     result = {"version": 1, "kind": kind, "provider": provider,
         "model": os.getenv("EMBEDDING_MODEL") or defaults.get("model"),
-        "endpoint": os.getenv("EMBEDDING_BASE_URL") or defaults.get("base_url"),
+        "endpoint": None if provider == "fastembed" else os.getenv("EMBEDDING_BASE_URL") or defaults.get("base_url"),
         "dimension": dimension, "metric": "COSINE", "dense_index": "HNSW",
         "sparse_index": "BM25", "preprocessing": "raw-text-v1"}
     if kind == "knowledge":

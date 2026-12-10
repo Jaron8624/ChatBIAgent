@@ -17,7 +17,10 @@ Embedding Provider 抽象层 — 支持 SiliconFlow / DashScope / Ollama / 任�
 import os
 import logging
 import asyncio
+from functools import lru_cache
+from threading import Lock
 from typing import Optional
+from urllib.parse import urlsplit, urlunsplit
 
 logger = logging.getLogger(__name__)
 
@@ -33,8 +36,9 @@ async def embed_query_with_fallback(embeddings, query: str) -> list[float]:
             permanent = code in ("Arrearage", "insufficient_quota") or (
                 isinstance(status, int) and 400 <= status < 500 and status not in (408, 409, 429)
             )
-            logger.warning("Query embedding failed attempt=%s error=%s status=%s",
-                           attempt, type(error).__name__, status)
+            logger.warning("Query embedding failed attempt=%s error=%s status=%s quota=%s",
+                           attempt, type(error).__name__, status,
+                           code in ("Arrearage", "insufficient_quota"))
             if permanent or attempt == 3:
                 return []
             await asyncio.sleep(1)
@@ -42,6 +46,12 @@ async def embed_query_with_fallback(embeddings, query: str) -> list[float]:
 
 # 各 provider 默认配置：(默认 base_url, 默认模型, 是否需要 key, langchain 类)
 _PROVIDER_DEFAULTS = {
+    "fastembed": {
+        "base_url": None,
+        "model": "BAAI/bge-small-zh-v1.5",
+        "need_key": False,
+        "type": "local",
+    },
     "siliconflow": {
         "base_url": "https://api.siliconflow.cn/v1",
         "model": "BAAI/bge-m3",
@@ -69,6 +79,51 @@ _PROVIDER_DEFAULTS = {
 }
 
 
+_local_initialization_lock = Lock()
+
+
+@lru_cache(maxsize=4)
+def _load_fastembed(model: str, cache_dir: str | None):
+    try:
+        from fastembed import TextEmbedding
+    except ImportError as exc:
+        raise RuntimeError("fastembed provider requires requirements-embedding-local.txt") from exc
+    return TextEmbedding(model_name=model, cache_dir=cache_dir, threads=2)
+
+
+class LocalEmbeddings:
+    def __init__(self, model: str):
+        self.model = model
+        self.cache_dir = os.getenv("FASTEMBED_CACHE_PATH")
+
+    def _engine(self):
+        with _local_initialization_lock:
+            return _load_fastembed(self.model, self.cache_dir)
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        return [vector.tolist() for vector in self._engine().passage_embed(texts)]
+
+    def embed_query(self, text: str) -> list[float]:
+        return next(self._engine().query_embed(text)).tolist()
+
+    async def aembed_documents(self, texts: list[str]) -> list[list[float]]:
+        return await asyncio.to_thread(self.embed_documents, texts)
+
+    async def aembed_query(self, text: str) -> list[float]:
+        return await asyncio.to_thread(self.embed_query, text)
+
+
+def resolve_embedding_base_url(provider: str) -> str | None:
+    base = os.getenv("EMBEDDING_BASE_URL") or _PROVIDER_DEFAULTS.get(provider, {}).get("base_url")
+    if not base or provider != "openai_compatible":
+        return base
+    parts = urlsplit(base)
+    if (parts.scheme == "https" and (parts.hostname or "").endswith(".maas.aliyuncs.com")
+            and parts.path.rstrip("/") == "/api/v1"):
+        return urlunsplit(parts._replace(path="/compatible-mode/v1"))
+    return base
+
+
 def get_embeddings():
     """根据环境变量构造 LangChain Embeddings 实例（统一入口）
 
@@ -83,11 +138,21 @@ def get_embeddings():
         )
 
     model = os.getenv("EMBEDDING_MODEL") or conf["model"]
-    base_url = os.getenv("EMBEDDING_BASE_URL") or conf["base_url"]
-    api_key = (
-        os.getenv("EMBEDDING_API_KEY")
-        or os.getenv("DASHSCOPE_API_KEY")  # 旧配置兼容
-    )
+    if conf["type"] == "local":
+        return LocalEmbeddings(model)
+    base_url = resolve_embedding_base_url(provider)
+    api_key = os.getenv("EMBEDDING_API_KEY")
+    # Legacy DashScope keys belong only to Alibaba's provider. In particular,
+    # never forward them to a local embedding server or an independent endpoint.
+    hostname = urlsplit(base_url or "").hostname or ""
+    if not api_key and (provider == "dashscope" or (
+        provider == "openai_compatible" and (
+            hostname == "dashscope.aliyuncs.com" or hostname.endswith(".maas.aliyuncs.com")
+        )
+    )):
+        api_key = os.getenv("DASHSCOPE_API_KEY")
+    if provider == "ollama":
+        api_key = None
 
     if conf["need_key"] and not api_key:
         raise ValueError(

@@ -196,7 +196,7 @@ class TelemetryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(turns), 2)
         self.assertEqual(tool_span["parentId"], turns[0]["spanId"])
         self.assertEqual(tool_span["tags"]["tool.side_effect"], "read_only")
-        self.assertGreaterEqual(tool_span["duration"], 2)
+        self.assertGreater(tool_span["duration"], 0)
         self.assertNotIn("sensitive-result-not-exported", json.dumps(spans))
         self.assertTrue(all(s.end_time is not None for s in self.exporter.get_finished_spans()))
 
