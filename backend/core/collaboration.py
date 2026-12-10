@@ -170,6 +170,9 @@ async def coordinate(query: str) -> List[Dict[str, str]]:
 async def run_parallel_subtasks(
     subtasks: List[Dict[str, str]],
     executors: Dict[str, Any],
+    *,
+    checkpoints=None,
+    thread_id: str | None = None,
 ) -> List[Dict[str, Any]]:
     """
     并行执行子任务
@@ -177,15 +180,36 @@ async def run_parallel_subtasks(
     executors: {"data_worker": async fn(query) -> str, ...}
     返回: [{"worker": ..., "query": ..., "result": ...}]
     """
-    async def _run_one(sub: Dict[str, str]) -> Dict[str, Any]:
+    save_slot = asyncio.Lock()
+
+    async def _run_one(index: int, sub: Dict[str, str]) -> Dict[str, Any]:
+        checkpoint_id = f"{thread_id}:child:{index}"
+        if checkpoints:
+            saved = await checkpoints.load_session_snapshot(checkpoint_id)
+            if saved:
+                if saved.get("worker") != sub["worker"] or saved.get("query") != sub["query"]:
+                    raise ValueError("coordinator_child_checkpoint_mismatch")
+                return saved
         worker, q = sub["worker"], sub["query"]
         fn = executors.get(worker)
         if fn is None:
             return {**sub, "result": f"[无可用 {worker} 执行器]"}
         try:
             result = await fn(q)
-            return {**sub, "result": result}
         except Exception as e:
             return {**sub, "result": f"[执行失败: {e}]"}
+        outcome = {**sub, **result} if isinstance(result, dict) else {**sub, "result": result}
+        if checkpoints:
+            async with save_slot:
+                if not await checkpoints.save_session_snapshot(checkpoint_id, outcome):
+                    raise RuntimeError("coordinator_child_checkpoint_not_saved")
+        return outcome
 
-    return await asyncio.gather(*[_run_one(s) for s in subtasks])
+    tasks = [asyncio.create_task(_run_one(index, sub)) for index, sub in enumerate(subtasks)]
+    try:
+        return await asyncio.gather(*tasks)
+    except BaseException:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise

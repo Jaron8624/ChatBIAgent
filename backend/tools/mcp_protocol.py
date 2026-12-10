@@ -355,6 +355,8 @@ class MCPToolRouter:
         top_k: int = 2,
         user_id: int = 0,
         tenant_id: str = "default",
+        *,
+        read_only_only: bool = False,
     ) -> List[str]:
         """
         查询改写 → 工具发现 → LLM 重排 → 执行 → 返回结果列表
@@ -380,7 +382,9 @@ class MCPToolRouter:
                 side_effect=t.get("side_effect", "unknown"),
             )
             for t in tools_data
-            if t["name"] != "search_knowledge_base"
+            if t["name"] != "search_knowledge_base" and (
+                not read_only_only or t.get("side_effect") == "read_only"
+            )
         ]
 
         arguments_by_tool = {}

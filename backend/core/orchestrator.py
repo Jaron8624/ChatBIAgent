@@ -1017,7 +1017,7 @@ class Orchestrator:
             # 降级：走 MCP 节点的既有链路
             return {"mcp_results": [], "error_info": f"ReAct 循环失败: {e}"}
 
-    async def _coordinate_node(self, state: AgentState) -> Dict[str, Any]:
+    async def _coordinate_node(self, state: AgentState, config: RunnableConfig = None) -> Dict[str, Any]:
         """Coordinator 协调节点 — 借鉴 CatPaw Managed Agents 协调者模式
 
         SOTA 模型把跨模块复合查询拆成独立子查询，并行派发给专职
@@ -1027,33 +1027,39 @@ class Orchestrator:
         """
         await self._emit(state.get("session_id", ""), "node_start", {"node": "coordinate"})
         start = time.time()
+        journal_id = None
         try:
             await self._load_external_mcp_pool()
             query = state.get("rewritten_query", state["query"])
             user_id = state["user_id"]
-            knowledge_base_id = state.get("knowledge_base_id", "默认知识库")
-            worker_events = []
+            from infra.graph_checkpointer import get_graph_checkpointer_manager
+            manager = get_graph_checkpointer_manager()
+            config_values = (config or {}).get("configurable", {})
+            execution_thread = config_values.get("thread_id")
+            if user_id > 0 and execution_thread and ":run:" in execution_thread and manager.saver:
+                journal_id = execution_thread + ":coordinator"
 
             # ---- Worker 执行器（复用既有 Agent 的底层工具调用）----
 
-            async def data_worker(q: str) -> str:
+            async def data_worker(q: str) -> dict:
                 datasets=set(re.findall(r'\b(olist|chinook)\b',query,re.I))
                 if len(datasets)==1 and not re.search(r'\b(olist|chinook)\b',q,re.I):
                     q=next(iter(datasets))+' '+q
                 if enabled('ORCHESTRATOR_COMPILED_WORKERS'):
                     compiled = await self._nl_compile_node({**state, 'query':q, 'rewritten_query':q, 'compiled_plan':None})
                     if compiled.get('compile_status') == 'semantic_compiled':
-                        worker_events.extend(compiled.get('tool_events',[]))
-                        return '\n'.join(compiled.get('mcp_results',[]))
+                        return {"result": '\n'.join(compiled.get('mcp_results',[])),
+                                "tool_events": compiled.get('tool_events',[])}
                 results = await self.mcp_router.route_and_execute(
                     query=q,
                     conversation_history=[],
                     top_k=3,
                     user_id=user_id,
                     tenant_id=state.get("tenant_id", "default"),
+                    read_only_only=bool(journal_id),
                 )
-                worker_events.extend(self.mcp_router.last_tool_events)
-                return "\n".join(results) if results else "[未查到数据]"
+                return {"result": "\n".join(results) if results else "[未查到数据]",
+                        "tool_events": self.mcp_router.last_tool_events}
 
             async def schema_worker(_query: str) -> str:
                 return await self.mcp_router.client.call_tool("get_table_schema", {})
@@ -1070,11 +1076,21 @@ class Orchestrator:
                 )
 
             # ---- Coordinator 拆解 + 并行执行 ----
-            task = describe_task(query)
-            if enabled('ORCHESTRATOR_COMPILED_WORKERS') and len(task.steps)>1 and task.dependency=='independent' and task.sources==('data',):
-                subtasks=[{'worker':'data_worker','query':q} for q in task.steps]
+            saved = await manager.load_session_snapshot(journal_id) if journal_id else None
+            if saved:
+                if saved.get("query") != query:
+                    raise ValueError("coordinator_plan_checkpoint_mismatch")
+                subtasks = saved["subtasks"]
             else:
-                subtasks = await collaboration.coordinate(query)
+                task = describe_task(query)
+                if enabled('ORCHESTRATOR_COMPILED_WORKERS') and len(task.steps)>1 and task.dependency=='independent' and task.sources==('data',):
+                    subtasks=[{'worker':'data_worker','query':q} for q in task.steps]
+                else:
+                    subtasks = await collaboration.coordinate(query)
+                if journal_id and not await manager.save_session_snapshot(
+                    journal_id, {"query": query, "subtasks": subtasks}
+                ):
+                    raise RuntimeError("coordinator_plan_checkpoint_not_saved")
             logger.info(
                 f"Coordinator 拆解出 {len(subtasks)} 个子任务: "
                 + ", ".join(f"{s['worker']}({s['query'][:20]})" for s in subtasks)
@@ -1086,6 +1102,8 @@ class Orchestrator:
                     "schema_worker": schema_worker,
                     "memory_worker": memory_worker,
                 },
+                checkpoints=manager if journal_id else None,
+                thread_id=journal_id,
             )
 
             # ---- 结果分流：synthesize 不感知 Coordinator ----
@@ -1115,13 +1133,15 @@ class Orchestrator:
                 "mcp_results": mcp_lines,
                 "rag_result": "\n\n".join(rag_parts),
                 "memory_result": "\n\n".join(mem_parts),
-                "tool_events": worker_events,
+                "tool_events": [event for outcome in outcomes for event in outcome.get("tool_events", [])],
             }
         except Exception as e:
             latency = (time.time() - start) * 1000
             self.monitor.record("coordinator", latency, False, tokens=0)
             await self._emit(state.get("session_id", ""), "node_complete", {"node": "coordinate", "latency_ms": round(latency, 1), "error": str(e)})
             logger.error(f"Coordinator 失败: {e}", exc_info=True)
+            if journal_id:
+                raise
             # 降级：走 MCP 节点的既有链路
             return {"mcp_results": [], "error_info": f"Coordinator 失败: {e}"}
 

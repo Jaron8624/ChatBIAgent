@@ -237,12 +237,6 @@ def register_sql_tools(mcp_server) -> None:
     """把 SQL 工具注册到 MCPToolServer"""
     from tools.mcp_protocol import ToolDefinition
 
-    async def _execute_sql(sql: str) -> str:
-        return execute_sql(sql)
-
-    async def _get_table_schema() -> str:
-        return get_table_schema()
-
     tools = [
         ToolDefinition(
             name="execute_sql",
@@ -269,8 +263,9 @@ def register_sql_tools(mcp_server) -> None:
                 },
                 "required": ["sql"],
             },
-            handler=_execute_sql,
+            handler=execute_sql,
             category="database",
+            side_effect="read_only",
         ),
         ToolDefinition(
             name="get_table_schema",
@@ -283,8 +278,9 @@ def register_sql_tools(mcp_server) -> None:
                 "type": "object",
                 "properties": {},
             },
-            handler=_get_table_schema,
+            handler=get_table_schema,
             category="database",
+            side_effect="read_only",
         ),
     ]
     for tool in tools:
