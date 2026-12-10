@@ -51,6 +51,7 @@ export const api = {
 /** SSE 流式对话：POST /chat/orchestrate/stream */
 export interface StreamEvent {
   type: string
+  id?: number
   content?: string
   intent?: string
   confidence?: number
@@ -67,6 +68,19 @@ export interface StreamEvent {
   model_used?: string
   session_id?: string
   option?: Record<string, unknown>
+  tool_name?: string
+  status?: string
+}
+
+export interface SessionEventPage {
+  version: 1
+  events: { id: number; turn_id: string; created_at: string; event: StreamEvent }[]
+  after: number
+  has_more: boolean
+}
+
+export function replaySessionEvents(sessionId: string, after = 0, signal?: AbortSignal) {
+  return api.get<SessionEventPage>(`/session/${encodeURIComponent(sessionId)}/events?after=${after}`, signal)
 }
 
 export async function streamChat(
@@ -96,6 +110,20 @@ export async function streamChat(
   const reader = res.body.getReader()
   const decoder = new TextDecoder()
   let buf = ''
+  const deliver = (part: string) => {
+    const lines = part.split('\n')
+    const line = lines.find((l) => l.startsWith('data: '))
+    if (!line) return
+    let event: StreamEvent
+    try {
+      event = JSON.parse(line.slice(6))
+    } catch {
+      return
+    }
+    const cursor = Number(lines.find((l) => l.startsWith('id: '))?.slice(4))
+    if (Number.isSafeInteger(cursor) && cursor > 0) event.id = cursor
+    onEvent(event)
+  }
   try {
     for (;;) {
       const { done, value } = await reader.read()
@@ -103,28 +131,11 @@ export async function streamChat(
       buf += decoder.decode(value, { stream: true })
       const parts = buf.split('\n\n')
       buf = parts.pop() || ''
-      for (const part of parts) {
-        const line = part.split('\n').find((l) => l.startsWith('data: '))
-        if (!line) continue
-        try {
-          onEvent(JSON.parse(line.slice(6)))
-        } catch {
-          /* ignore malformed */
-        }
-      }
+      for (const part of parts) deliver(part)
     }
     // flush remaining buffer (handle case where server doesn't end with \n\n)
     buf += decoder.decode()
-    if (buf.trim()) {
-      const line = buf.split('\n').find((l) => l.startsWith('data: '))
-      if (line) {
-        try {
-          onEvent(JSON.parse(line.slice(6)))
-        } catch {
-          /* ignore malformed */
-        }
-      }
-    }
+    if (buf.trim()) deliver(buf)
   } finally {
     reader.cancel().catch(() => {})
   }

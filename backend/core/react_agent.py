@@ -125,6 +125,7 @@ class ReActAgent:
         plan_steps=None,
         metric_context: str = "",
         tool_guidance: str = "",
+        on_tool_event=None,
     ) -> Dict[str, Any]:
         """
         执行 ReAct 循环
@@ -324,6 +325,9 @@ class ReActAgent:
                 tool_calls_log.extend(events)
                 next_iteration = i
                 await persist()
+                if on_tool_event:
+                    for event in events:
+                        await on_tool_event("tool_start", event)
                 if is_batch:
                     await asyncio.gather(*(execute_call(event) for event in events))
                 else:
@@ -339,6 +343,9 @@ class ReActAgent:
                 else:
                     stagnant, last_unproductive_tool = 0, None
                 await persist()
+                if on_tool_event:
+                    for event in sorted(events, key=lambda item: item["finished_at"]):
+                        await on_tool_event("tool_result", event)
                 if any(event["status"] == "uncertain" for event in events):
                     raise ToolExecutionUncertain("工具返回异常，无法确认副作用，需核对后再继续")
                 for event in events:

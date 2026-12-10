@@ -7,6 +7,7 @@ from fastapi import (
     HTTPException,
     BackgroundTasks,
     Request,
+    Query,
     status,
     Depends,
 )
@@ -687,6 +688,7 @@ async def chat_orchestrate_stream(
         task = asyncio.create_task(run_orchestrator())
 
         has_streamed_answer = False
+        streamed_tool_ids = set()
         try:
             while True:
                 event_type, data = await queue.get()
@@ -729,6 +731,11 @@ async def chat_orchestrate_stream(
                 elif event_type == "chart":
                     yield f"data: {json.dumps({'type': 'chart', 'option': data.get('option', {})}, ensure_ascii=False)}\n\n"
 
+                elif event_type in {"tool_start", "tool_result"}:
+                    if event_type == "tool_result":
+                        streamed_tool_ids.add(data["call_id"])
+                    yield f"data: {json.dumps({'type': event_type, **data}, ensure_ascii=False)}\n\n"
+
                 elif event_type == "error":
                     yield f"data: {json.dumps({'type': 'error', 'content': data.get('content', '')}, ensure_ascii=False)}\n\n"
 
@@ -757,6 +764,14 @@ async def chat_orchestrate_stream(
             if final_result.get("spans"):
                 yield f"data: {json.dumps({'type': 'trace', 'spans': final_result['spans']}, ensure_ascii=False)}\n\n"
 
+            for tool_event in final_result.get("tool_events") or []:
+                if tool_event.get("call_id") in streamed_tool_ids:
+                    continue
+                payload = {"type": "tool_result", **{key: tool_event[key] for key in (
+                    "call_id", "tool_name", "status", "duration_ms", "side_effect"
+                ) if key in tool_event}}
+                yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
             # 发送最终结束标记
             yield f"data: {json.dumps({'type': 'finished', 'latency_ms': final_result.get('latency_ms', 0), 'model_used': final_result.get('model_used', ''), 'session_id': final_result.get('session_id', session_id), 'release': final_result.get('release', {})}, ensure_ascii=False)}\n\n"
 
@@ -767,8 +782,12 @@ async def chat_orchestrate_stream(
             if not task.done():
                 task.cancel()
 
+    frames = event_generator()
+    if user_id > 0:
+        from infra.session_events import SessionEventJournal
+        frames = SessionEventJournal(user_id, tenant_id).record_stream(frames, query)
     return StreamingResponse(
-        event_generator(),
+        frames,
         media_type="text/event-stream; charset=utf-8",
     )
 
@@ -969,8 +988,11 @@ async def list_mcp_tools(
     user_info: dict = Depends(require_permission(Permission.USE_MCP_TOOLS)),
 ):
     """列出 MCP 工具"""
+    from tools.mcp_plugins import plugin_console_scope
     orchestrator = get_orchestrator()
-    tools = orchestrator.mcp_server.list_tools()
+    await orchestrator._load_external_mcp_pool()
+    with plugin_console_scope(user_info["user_id"], user_info["tenant_id"]):
+        tools = orchestrator.mcp_server.list_tools()
     return {
         "success": True,
         "tools": tools.get("result", {}).get("tools", []),
@@ -995,8 +1017,11 @@ async def call_mcp_tool(
         raise HTTPException(status_code=400, detail="name 不能为空")
 
     orchestrator = get_orchestrator()
+    from tools.mcp_plugins import plugin_console_scope
     try:
-        result = await orchestrator.mcp_server.call_tool(name, arguments)
+        await orchestrator._load_external_mcp_pool()
+        with plugin_console_scope(user_info["user_id"], user_info["tenant_id"]):
+            result = await orchestrator.mcp_server.call_tool(name, arguments)
         return {
             "success": "error" not in result,
             "result": result.get("result", {}),
@@ -1114,6 +1139,21 @@ def get_skills_manager() -> SkillsManager:
         _skills_manager = SkillsManager()
         init_default_skills()
     return _skills_manager
+
+
+@router.get("/plugins")
+async def list_mcp_plugins(user_info: dict = Depends(require_permission(Permission.ADMIN_PANEL))):
+    """Return declared plugins without exposing MCP commands or credentials."""
+    from tools.mcp_plugins import configured_plugins
+    from pydantic import ValidationError
+    try:
+        entries = configured_plugins()
+    except (ValidationError, ValueError):
+        raise HTTPException(status_code=503, detail="插件清单配置无效")
+    return {"managed": entries is not None, "plugins": [
+        {"id": plugin.id, "title": plugin.title, "enabled": plugin.enabled, "tools": plugin.tools}
+        for plugin in (entries or {}).values() if user_info["tenant_id"] in plugin.tenants
+    ]}
 
 
 @router.get("/skills")
@@ -1851,6 +1891,23 @@ async def get_session_execution_status(
     return {"success": True, **status}
 
 
+@router.get("/session/{session_id}/events")
+async def replay_session_events(
+    session_id: str,
+    after: int = Query(default=0, ge=0, le=9223372036854775807),
+    limit: int = Query(default=100, ge=1, le=250),
+    user_info: dict = Depends(require_permission(Permission.CHAT)),
+):
+    """Replay captured public events without running the model or tools again."""
+    if user_info["user_id"] <= 0:
+        raise HTTPException(status_code=404, detail="会话不存在或已过期")
+    from infra.session_events import SessionEventJournal
+    page = await SessionEventJournal(user_info["user_id"], user_info["tenant_id"]).page(session_id, after, limit)
+    if page is None:
+        raise HTTPException(status_code=404, detail="会话不存在或已过期")
+    return page
+
+
 @router.post("/session/recover")
 async def recover_session_execution(
     request: Request,
@@ -1882,6 +1939,15 @@ async def recover_session_execution(
     except Exception as exc:
         logger.exception("会话图执行恢复失败")
         raise HTTPException(status_code=500, detail="图执行恢复失败")
+    if user_info["user_id"] > 0:
+        from infra.session_events import SessionEventJournal
+        journal = SessionEventJournal(user_info["user_id"], user_info["tenant_id"])
+        try:
+            await journal.append(session_id, uuid.uuid4().hex, {
+                "type": "recovered", "content": result.get("final_response", "")
+            })
+        except Exception:
+            logger.exception("会话恢复已完成，但回放事件保存失败")
     return {
         "success": True,
         "session_id": session_id,
@@ -1928,12 +1994,10 @@ async def list_mcp_servers(
     user_info: dict = Depends(require_permission(Permission.USE_MCP_TOOLS))
 ):
     """列出已注册的 MCP 外部 Server"""
+    from tools.mcp_plugins import plugin_console_scope
     pool = get_mcp_pool()
-    return {
-        "success": True,
-        "server_count": pool.server_count,
-        "tools": pool.get_all_tools(),
-    }
+    with plugin_console_scope(user_info["user_id"], user_info["tenant_id"]):
+        return {"success": True, "server_count": pool.server_count, "tools": pool.get_all_tools()}
 
 
 @router.post("/mcp/servers/connect")

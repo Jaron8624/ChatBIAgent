@@ -16,6 +16,7 @@
 
 import os
 import json
+from contextvars import ContextVar
 import time
 import asyncio
 import logging
@@ -41,6 +42,7 @@ from governance.context import current as current_business_context
 from governance.policy import prompt as current_policy_prompt
 
 logger = logging.getLogger(__name__)
+_stream_callback = ContextVar("orchestrator_stream_callback", default=None)
 load_dotenv()
 
 
@@ -430,12 +432,11 @@ class Orchestrator:
         self.react_agent = None
 
         # 流式事件回调（session_id -> callback）
-        self._session_callbacks: Dict[str, Any] = {}
 
 
     # ==================== Streaming & Tracing helpers ====================
     async def _emit(self, session_id: str, event_type: str, data: Dict[str, Any]) -> None:
-        cb = self._session_callbacks.get(session_id)
+        cb = _stream_callback.get()
         logger.info(f"[_emit] session={session_id[:8]} type={event_type} has_cb={bool(cb)} data_keys={list(data.keys())}")
         if cb:
             try:
@@ -932,6 +933,13 @@ class Orchestrator:
                 if not await manager.save_session_snapshot(execution_thread, progress):
                     raise ToolEvidencePersistenceError("工具检查点未保存")
 
+            async def emit_tool_event(kind, event):
+                await self._emit(state["session_id"], kind, {
+                    "call_id": event["call_id"], "tool_name": event["tool"],
+                    "status": event["status"], "duration_ms": event.get("duration_ms"),
+                    "occurred_at": event.get("finished_at") or event["started_at"],
+                })
+
             history = list(state.get("messages", []))
 
             react_result = None
@@ -947,6 +955,7 @@ class Orchestrator:
                 query=(state.get("rewritten_query") or state["query"]) if knowledge_only else state["query"],
                 tools=tool_defs,
                 tool_executor=executor,
+                on_tool_event=emit_tool_event if _stream_callback.get() and state.get("session_id") else None,
                 conversation_history=history,
                 load_progress=load_progress if execution_thread and manager.saver else None,
                 save_progress=save_progress if execution_thread and manager.saver else None,
@@ -1757,8 +1766,12 @@ class Orchestrator:
             from governance.retrieval import select_rules
             selected = select_rules(query, rules)
             ctx.signals.append({'kind':'selected_rules','rules':selected})
-            result = await self._process_scoped(query, user_id, session_id, knowledge_base_id,
-                messages, on_event, tenant_id, memory_sources)
+            callback_token = _stream_callback.set(on_event)
+            try:
+                result = await self._process_scoped(query, user_id, session_id, knowledge_base_id,
+                    messages, on_event, tenant_id, memory_sources)
+            finally:
+                _stream_callback.reset(callback_token)
             result['business_domain'] = ctx.domain
             result['policy_hash'] = ctx.policy_hash
             result['governed_rules_used'] = [r['rule_id'] for r in selected]
@@ -1785,9 +1798,6 @@ class Orchestrator:
         on_event: async callback(event_type, data) for streaming
         """
         tenant_id = str(tenant_id or "default")
-        if on_event:
-            self._session_callbacks[session_id] = on_event
-
         tracer = current_trace()
         root_span = tracer.root
 
@@ -1829,7 +1839,6 @@ class Orchestrator:
             if on_event:
                 await self._emit(session_id, "session", {"session_id": session_id})
                 await self._emit(session_id, "done", {"latency_ms": 0.0, "trace_id": root_span.trace_id})
-            self._session_callbacks.pop(session_id, None)
             return result
 
         from core.query_rewriter import QueryRewriter
@@ -1842,7 +1851,6 @@ class Orchestrator:
         if snapshot:
             saved_run_state = snapshot.state or {}
             if saved_run_state.get("run_status") in {"running", "interrupted"}:
-                self._session_callbacks.pop(session_id, None)
                 raise RuntimeError("该会话有未完成的 Agent 执行，请先调用会话恢复接口")
             # Long-term memory is fetched afresh each turn, never accumulated in session history.
             persisted = [
@@ -1874,11 +1882,6 @@ class Orchestrator:
             await managed_memory.bind(user_id, tenant_id, resumed_sid, memory_sources)
         previous_evidence = ((snapshot.state.get("last_execution_evidence") or {}).get("react_result") or {}).get("tool_calls", []) if snapshot else []
         messages = [dict(message) for message in (messages or [])]
-
-        # 关键：graph 内部节点使用 resumed_sid 发事件，回调需注册到 resumed_sid 下
-        if on_event:
-            self._session_callbacks[resumed_sid] = on_event
-            await self._emit(resumed_sid, "session", {"session_id": resumed_sid})
 
         # ===== 上下文压缩：防止窗口被撑爆 =====
         if messages:
@@ -2068,6 +2071,8 @@ class Orchestrator:
         async def invoke_graph():
             from core.context_store import context_identity
             from infra.llm_usage import attach_current_usage
+            if on_event:
+                await self._emit(resumed_sid, "session", {"session_id": resumed_sid})
             with context_identity(user_id, tenant_id, resumed_sid), retrieval_scope(ToolContext(
                     user_id, tenant_id, resumed_sid, knowledge_base_id or "默认知识库")):
                 if graph_config is None:
@@ -2125,8 +2130,6 @@ class Orchestrator:
         await self._emit(resumed_sid, "done", {"latency_ms": round(total_latency, 1), "trace_id": root_span.trace_id})
 
         # 清理 callback（两个 ID 都可能注册过）
-        self._session_callbacks.pop(session_id, None)
-        self._session_callbacks.pop(resumed_sid, None)
 
         # 在线可观测归档与采样 Bad Case：异步执行，绝不影响用户响应时延。
         try:

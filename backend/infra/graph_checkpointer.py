@@ -221,7 +221,8 @@ class GraphCheckpointerManager:
                     cursor = await conn.execute("""SELECT to_regclass('checkpoints') IS NOT NULL
                         AND to_regclass('checkpoint_blobs') IS NOT NULL
                         AND to_regclass('checkpoint_writes') IS NOT NULL
-                        AND to_regclass('nexusmind_checkpoint_threads') IS NOT NULL AS ready""")
+                        AND to_regclass('nexusmind_checkpoint_threads') IS NOT NULL
+                        AND to_regclass('nexusmind_session_events') IS NOT NULL AS ready""")
                     if not (await cursor.fetchone())["ready"]:
                         raise RuntimeError("run_explicit_checkpoint_migration_first")
                 else:
@@ -233,6 +234,8 @@ class GraphCheckpointerManager:
                     )
                     """
                     )
+                    from infra.session_events import SCHEMA as SESSION_EVENT_SCHEMA
+                    await conn.execute(SESSION_EVENT_SCHEMA)
             self.pool = pool
             self.saver = saver
             logger.info("LangGraph PostgreSQL 检查点已初始化")
@@ -296,6 +299,8 @@ class GraphCheckpointerManager:
                             "DELETE FROM nexusmind_checkpoint_threads WHERE thread_id = %s",
                             (target,),
                         )
+                async with self.pool.connection() as conn:
+                    await conn.execute("DELETE FROM nexusmind_session_events WHERE owner_thread=%s", (thread_id,))
 
     async def save_session_snapshot(self, thread_id: str, snapshot: dict, *, is_deleted=None,
                                     expected_run_id: str | None = None) -> bool:

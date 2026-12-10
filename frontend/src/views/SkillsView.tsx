@@ -16,9 +16,17 @@ interface Skill {
   created_at?: string
 }
 
+interface Plugin {
+  id: string
+  title: string
+  enabled: boolean
+  tools: string[]
+}
+
 export default function SkillsView() {
   const [skills, setSkills] = useState<Skill[] | null>(null)
   const [stats, setStats] = useState<Record<string, unknown> | null>(null)
+  const [plugins, setPlugins] = useState<Plugin[] | null>(null)
   const [error, setError] = useState('')
   const [showCreate, setShowCreate] = useState(false)
   const [form, setForm] = useState({
@@ -39,6 +47,9 @@ export default function SkillsView() {
     api
       .get<{ stats: Record<string, unknown> }>('/skills/stats')
       .then((r) => setStats(r.stats))
+      .catch(() => {})
+    api.get<{ managed: boolean; plugins: Plugin[] }>('/plugins')
+      .then((r) => setPlugins(r.managed ? r.plugins : null))
       .catch(() => {})
   }
 
@@ -79,6 +90,14 @@ export default function SkillsView() {
         <StatCard label="累计使用" value={String(stats?.total_usage ?? '—')} />
         <StatCard label="分类数" value={Object.keys(categories).length} />
       </div>
+
+      {plugins && <Card title="MCP 插件" hint="部署清单管理插件、工具与租户授权">
+        {plugins.length ? <ul>{plugins.map((plugin) => <li key={plugin.id} style={{ marginBottom: 8 }}>
+          <strong>{plugin.title}</strong>{' '}
+          <Tag color={plugin.enabled ? 'blue' : 'gray'}>{plugin.enabled ? '已启用' : '已停用'}</Tag>{' '}
+          <span>{plugin.tools.join('、')}</span>
+        </li>)}</ul> : <Empty text="还未配置 MCP 插件" />}
+      </Card>}
 
       <Card
         title="技能模板库"

@@ -12,6 +12,13 @@ import AuditView from './views/AuditView'
 import OverviewView from './views/OverviewView'
 import SessionsView from './views/SessionsView'
 
+type DesktopEvent = { type: 'view'; view: 'chat' | 'sessions' } | { type: 'focus'; focused: boolean }
+declare global {
+  interface Window {
+    chatBIDesktop?: { onEvent: (listener: (event: DesktopEvent) => void) => () => void }
+  }
+}
+
 type ViewId =
   | 'chat'
   | 'overview'
@@ -82,6 +89,10 @@ export default function App() {
     return () => controller.abort()
   }, [])
   useEffect(refreshRecent, [refreshRecent, role, userId, view, sessionRevision])
+  useEffect(() => window.chatBIDesktop?.onEvent((event) => {
+    if (event.type === 'view') setView(event.view)
+    if (event.type === 'focus') document.documentElement.dataset.desktopFocused = String(event.focused)
+  }), [])
   useEffect(() => {
     localStorage.setItem('nexusmind.sidebarCollapsed', String(collapsed))
   }, [collapsed])

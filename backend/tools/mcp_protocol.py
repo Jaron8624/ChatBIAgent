@@ -26,6 +26,7 @@ from dotenv import load_dotenv
 from langchain_openai import ChatOpenAI  # noqa: F401 保留，便于回退 LLM_PROVIDER
 from infra.llm_provider import create_chat_model
 from infra.tracing import traced_operation
+from tools.mcp_plugins import configured_plugins, tenant_allowed
 
 logger = logging.getLogger(__name__)
 load_dotenv()
@@ -42,6 +43,7 @@ class ToolDefinition:
     side_effect: str = "unknown"
     server_context: bool = False
     parallel_safe: bool = False
+    plugin_tenants: tuple[str, ...] | None = None
 
 
 def _bind_query_arguments(schema, query, user_id, tenant_id):
@@ -116,6 +118,7 @@ class MCPToolServer:
                         "parallel_safe": t.parallel_safe,
                     }
                     for t in self._tools.values()
+                    if tenant_allowed(t.plugin_tenants)
                 ]
             },
             "id": None,
@@ -133,7 +136,7 @@ class MCPToolServer:
             if tool:
                 active_span.tag("tool.category", tool.category)
                 active_span.tag("tool.side_effect", tool.side_effect)
-        if not tool:
+        if not tool or not tenant_allowed(tool.plugin_tenants):
             return {
                 "jsonrpc": "2.0",
                 "error": {"code": -32601, "message": f"Tool not found: {name}"},
@@ -578,9 +581,10 @@ class ExternalMCPServer:
 class MCPServerPool:
     """MCP Server 连接池 — 管理多个外部 Server"""
 
-    def __init__(self):
+    def __init__(self, plugins=None):
         self._servers: Dict[str, ExternalMCPServer] = {}
         self._local_server = MCPToolServer()
+        self._plugins = plugins
 
     def register_external(
         self,
@@ -602,8 +606,11 @@ class MCPServerPool:
             if not success:
                 continue
             tools = await server.list_tools()
+            plugin = self._plugins.get(name) if self._plugins is not None else None
             for tool in tools:
                 tool_name = tool.get("name", "unknown")
+                if plugin and tool_name not in plugin.tools:
+                    continue
                 # 函数工厂捕获 server 实例，调用时转发到外部 JSON-RPC
                 def _make_handler(ext_server, ext_tool_name):
                     async def handler(**kwargs):
@@ -617,6 +624,7 @@ class MCPServerPool:
                     input_schema=tool.get("inputSchema", {}),
                     handler=handler,
                     category=name,
+                    plugin_tenants=plugin.tenants if plugin else None,
                 ))
             logger.info(
                 f"外部 MCP Server [{name}] 的 {len(tools)} 个工具已注册到本地 Server"
@@ -646,11 +654,12 @@ class MCPServerPool:
 def create_mcp_pool_from_env() -> MCPServerPool:
     """从环境变量加载外部 MCP Server 配置
 
-    格式: MCP_SERVERS=name1:command1:arg1,arg2;name2:url:https://...
+    格式: MCP_SERVERS=name1:command1:arg1,arg2;name2:https://...
     示例:
       MCP_SERVERS=fetch:uvx:mcp-server-fetch,time:docker:run,mcp/time
     """
-    pool = MCPServerPool()
+    plugins = configured_plugins()
+    pool = MCPServerPool(plugins)
     # 格式: MCP_SERVERS=name1:command1:arg1,arg2;name2:url:https://...
     servers_env = os.getenv("MCP_SERVERS", "")
     if not servers_env:
@@ -659,6 +668,8 @@ def create_mcp_pool_from_env() -> MCPServerPool:
         parts = server_cfg.strip().split(":")
         if len(parts) >= 2:
             name = parts[0]
+            if plugins is not None and (name not in plugins or not plugins[name].enabled):
+                continue
             if parts[1].startswith("http"):
                 pool.register_external(name=name, url=":".join(parts[1:]))
             else:

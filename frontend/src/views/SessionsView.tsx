@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { api } from '../lib/api'
+import { api, replaySessionEvents, type SessionEventPage } from '../lib/api'
 import { Card, Empty, Loading, Tag, fmtTime } from '../components/ui'
 
 interface SessionItem {
@@ -15,6 +15,65 @@ interface SessionItem {
 interface ResumedMsg {
   role: string
   content: string
+}
+
+const eventLabels: Record<string, string> = {
+  user: '用户提问', session: '会话建立', intent: '识别问题', node_start: '开始', node_complete: '完成',
+  answer: '回答', chart: '图表', tool_start: '调用工具', tool_result: '工具结果', trace: '执行追踪', done: '图执行完成',
+  finished: '本轮结束', error: '执行异常', recovered: '恢复结果', interrupted: '本轮中断',
+}
+
+function SessionTimeline({ sessionId }: { sessionId: string }) {
+  const [page, setPage] = useState<SessionEventPage | null>(null)
+  const [error, setError] = useState('')
+  const [loading, setLoading] = useState(false)
+  useEffect(() => {
+    const controller = new AbortController()
+    replaySessionEvents(sessionId, 0, controller.signal).then(setPage).catch((e: Error) => {
+      if (!controller.signal.aborted) setError(e.message)
+    })
+    return () => controller.abort()
+  }, [sessionId])
+
+  const loadMore = async () => {
+    if (!page) return
+    setLoading(true)
+    try {
+      const next = await replaySessionEvents(sessionId, page.after)
+      setPage({ ...next, events: [...page.events, ...next.events] })
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const rows: SessionEventPage['events'] = []
+  for (const entry of page?.events ?? []) {
+    const previous = rows[rows.length - 1]
+    if (entry.event.type === 'answer' && previous?.event.type === 'answer' && previous.turn_id === entry.turn_id) {
+      previous.event.content = (previous.event.content || '') + (entry.event.content || '')
+    } else {
+      rows.push({ ...entry, event: { ...entry.event } })
+    }
+  }
+
+  return <details style={{ marginTop: 12 }}>
+    <summary>回放执行事件{page ? `（${page.events.length}）` : ''}</summary>
+    {error && <p role="alert">{error}</p>}
+    {page && !page.events.length && <p>这段会话没有可回放的执行事件。</p>}
+    {page?.events.length ? <ol style={{ maxHeight: 360, overflowY: 'auto', paddingLeft: 26 }}>
+      {rows.map(({ id, created_at, event }) => <li key={id} style={{ marginBottom: 6 }}>
+        <time>{fmtTime(created_at)}</time>{' '}
+        <strong>{eventLabels[event.type] || event.type}</strong>{' '}
+        {event.node || event.tool_name || event.intent || ''}
+        {event.status && ` · ${event.status}`}
+        {event.latency_ms != null && ` · ${Math.round(event.latency_ms)} ms`}
+        {event.content && <div style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{event.content}</div>}
+      </li>)}
+    </ol> : null}
+    {page?.has_more && <button className="btn small" disabled={loading} onClick={loadMore}>加载更多</button>}
+  </details>
 }
 
 export default function SessionsView({
@@ -205,6 +264,7 @@ export default function SessionsView({
                 </div>
               ))}
             </div>
+            <SessionTimeline key={resumed.session_id} sessionId={resumed.session_id} />
             <button
               className="btn small"
               style={{ marginTop: 12 }}
