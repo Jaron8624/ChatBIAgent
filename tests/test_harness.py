@@ -58,6 +58,9 @@ class FailingModel:
 
 class AgentProcessEvidenceTests(unittest.IsolatedAsyncioTestCase):
     def test_detect_route_uses_the_emitted_span_schema(self):
+        self.assertEqual(detect_route({"spans": [
+            {"operationName": "agent.route", "tags": {"agent.route": "plan"}},
+        ]}), "plan")
         self.assertEqual(detect_route({"spans": [{"operationName": "agent.coordinate"}]}), "coordinate")
         self.assertEqual(detect_route({"spans": [{"operationName": "agent.react_loop"}]}), "react")
 

@@ -71,7 +71,10 @@ B. 给出最终答案 — 当信息已足够时。
 class ReActAgent:
     """ReAct 迭代循环 Agent"""
 
-    def __init__(self):
+    def __init__(self, *, model=None):
+        if model is not None:
+            self.model = model
+            return
         self.model = create_chat_model(
             model_name=os.getenv("AGENT_BASE_MODEL", "qwen-plus"),
             temperature=0.2,

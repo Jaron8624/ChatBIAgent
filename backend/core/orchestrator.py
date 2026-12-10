@@ -479,7 +479,7 @@ class Orchestrator:
         # 条件路由：Supervisor → 不同 Agent
         workflow.add_conditional_edges(
             "supervisor",
-            self._route_decision,
+            self._trace_route_decision,
             {
                 "plan": "plan",
                 "explore": "explore",
@@ -1552,6 +1552,16 @@ class Orchestrator:
             existing_explore = state.get("explore_result", "")
             result["explore_result"] = f"{plan_text}\n\n{existing_explore}".strip()
         return result
+
+    def _trace_route_decision(self, state: AgentState) -> str:
+        from infra.tracing import span_scope
+
+        route = self._route_decision(state)
+        with span_scope("agent.route", stage="supervisor", attributes={
+            "agent.intent": state.get("intent", "unknown"),
+            "agent.route": route,
+        }):
+            return route
 
     def _route_decision(self, state: AgentState) -> str:
         """根据意图路由到不同 Agent（支持 Plan Mode + Explore）"""

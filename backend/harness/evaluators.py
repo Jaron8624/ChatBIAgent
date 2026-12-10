@@ -68,6 +68,13 @@ def detect_route(output: Dict[str, Any]) -> str:
     if output.get("react_result"):
         return "react"
     spans = output.get("spans") or []
+    for span in spans:
+        if not isinstance(span, dict) or span.get("operationName") != "agent.route":
+            continue
+        tags = span.get("tags")
+        selected = tags.get("agent.route") if isinstance(tags, dict) else None
+        if isinstance(selected, str) and selected and selected != "nl_compile":
+            return selected
     names = {
         str(span.get("operationName") or span.get("name") or "").lower()
         for span in spans if isinstance(span, dict)
