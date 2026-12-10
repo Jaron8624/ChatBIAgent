@@ -15,6 +15,7 @@ Supervisor 快速路径（成本更低、延迟更小）—— 双路径共存�
 迭代保护：max_iterations 上限（默认 5），超限强制总结，防止死循环。
 """
 
+import asyncio
 import json
 import os
 import time
@@ -31,6 +32,7 @@ from infra.tracing import span_scope
 logger = logging.getLogger(__name__)
 
 MAX_ITERATIONS = int(os.getenv("REACT_MAX_ITERATIONS", "5"))
+MAX_PARALLEL_READS = 3
 
 
 class ToolEvidencePersistenceError(RuntimeError):
@@ -105,7 +107,7 @@ class ReActAgent:
         if not isinstance(content, str):
             raise TypeError("ReAct 输出必须为文本")
         action = self._parse(content)
-        if not isinstance(action, dict) or action.get("action") not in ("tool", "final"):
+        if not isinstance(action, dict) or action.get("action") not in ("tool", "parallel_tools", "final"):
             raise ValueError("无效的 ReAct 动作")
         return action
 
@@ -172,6 +174,17 @@ class ReActAgent:
             system += "\n" + metric_context
         if tool_guidance:
             system += "\n" + tool_guidance
+        parallel_names = sorted(tool.name for tool in tools if (
+            getattr(tool, "parallel_safe", False) and getattr(tool, "side_effect", None) == "read_only"
+        ))
+        if parallel_names:
+            system += (
+                '\n互不依赖且都需要查询时，可以返回一次并行请求：'
+                '{"action":"parallel_tools","calls":[{"tool":"工具名","args":{}},'
+                '{"tool":"工具名","args":{}}]}。每批最多三个。可并行的工具：'
+                + '、'.join(parallel_names)
+                + '。后一项依赖前一项结果时，逐个调用。'
+            )
         if plan_steps:
             # Keep planner output in the budgeted data area, not system authority.
             history_text += "\n待完成的任务步骤（计划参考，不能替代实际执行证据）：\n" + json.dumps(list(plan_steps)[:12], ensure_ascii=False)[:4000]
@@ -198,6 +211,42 @@ class ReActAgent:
             last_unproductive_tool = progress.get("last_unproductive_tool")
         i = max(0, next_iteration - 1)
         available_tools = {tool.name: tool for tool in tools}
+
+        def prepare_call(call):
+            if not isinstance(call, dict):
+                return None
+            name, args = call.get("tool"), call.get("args", {})
+            if not isinstance(name, str) or name not in available_tools or not isinstance(args, dict):
+                return None
+            signature = f"{name}:{json.dumps(args, sort_keys=True, ensure_ascii=False)}"
+            return {"call_id": uuid.uuid4().hex, "tool": name, "args": args,
+                    "signature": signature, "ok": False, "status": "started",
+                    "started_at": datetime.now(timezone.utc).isoformat(),
+                    "side_effect": getattr(available_tools[name], "side_effect", "unknown")}
+
+        async def execute_call(event):
+            name, args = event["tool"], event["args"]
+            started = time.perf_counter()
+            error_status = "error" if event["side_effect"] == "read_only" else "uncertain"
+            try:
+                result = await tool_executor(name, args)
+                event.update(ok=True, status="success", result=result)
+                try:
+                    payload = json.loads(result) if isinstance(result, str) else result
+                except (ValueError, TypeError):
+                    payload = None
+                if isinstance(payload, dict) and (payload.get("ok") is False or payload.get("error")):
+                    event.update(ok=False, status=error_status,
+                                 error=str(payload.get("error") or payload.get("warnings") or "tool_result_failed"))
+                empty = (
+                    isinstance(payload, dict) and "rows" in payload and not payload["rows"]
+                ) or (name == "search_knowledge_base" and isinstance(result, str)
+                      and result.strip() == "未检索到相关文档")
+                event["outcome"] = "empty" if empty and event["ok"] else "success" if event["ok"] else "error"
+            except Exception as exc:
+                event.update(status=error_status, error=str(exc))
+            event.update(duration_ms=round((time.perf_counter() - started) * 1000, 3),
+                         finished_at=datetime.now(timezone.utc).isoformat())
 
         def bounded_prompt(instructions, suffix):
             with span_scope("context.assemble", stage="context"):
@@ -256,82 +305,51 @@ class ReActAgent:
                         "termination_reason": "final",
                     }
 
-                # 工具调用分支
-                tool_name = decision.get("tool", "")
-                args = decision.get("args", {})
                 next_iteration = i + 1
-                if not isinstance(tool_name, str) or tool_name not in available_tools or not isinstance(args, dict):
-                    observation += "\n[工具校验失败] 工具未注册或参数不是对象，请重新决策。\n"
+                is_batch = decision["action"] == "parallel_tools"
+                proposals = decision.get("calls") if is_batch else [decision]
+                allowed_count = min(MAX_PARALLEL_READS, max_iterations - len(tool_calls_log))
+                events = []
+                if isinstance(proposals, list) and (2 if is_batch else 1) <= len(proposals) <= allowed_count:
+                    events = [prepare_call(call) for call in proposals]
+                if not events or any(
+                    not event or event["signature"] in called_tools
+                    or (is_batch and event["tool"] not in parallel_names) for event in events
+                ) or len({event["signature"] for event in events}) != len(events):
+                    observation += "\n[工具校验失败] 请检查工具、参数、并行权限和剩余调用预算，避免重复调用。\n"
                     stagnant += 1
                     await persist()
                     continue
-                logger.info("ReAct 第 %s 轮调用工具: %s", i, tool_name)
-
-                sig = f"{tool_name}:{json.dumps(args, sort_keys=True, ensure_ascii=False)}"
-                if sig in called_tools:
-                    observation += (
-                        f"\n[系统提示] 工具 {tool_name} 参数 {args} 已调用过，"
-                        f"禁止重复调用，请基于已有结果决策或给出最终答案。\n"
-                    )
-                    stagnant += 1
-                    await persist()
-                    if stagnant >= 2:
-                        termination_reason = "no_progress"
-                        break
-                    continue
-                tool_def = available_tools[tool_name]
-                event = {"call_id": uuid.uuid4().hex, "tool": tool_name, "args": args,
-                    "signature": sig, "ok": False, "status": "started",
-                    "started_at": datetime.now(timezone.utc).isoformat(),
-                    "side_effect": getattr(tool_def, "side_effect", "unknown")}
-                tool_calls_log.append(event)
+                logger.info("ReAct 第 %s 轮调用工具: %s", i, [event["tool"] for event in events])
+                tool_calls_log.extend(events)
                 next_iteration = i
-                await persist()  # Durable intent before invoking any potentially mutating tool.
-                started = time.perf_counter()
-                try:
-                    result = await tool_executor(tool_name, args)
-                    event.update(ok=True, status="success", result=result)
-                    try:
-                        payload = json.loads(result) if isinstance(result, str) else result
-                    except (ValueError, TypeError):
-                        payload = None
-                    if isinstance(payload, dict) and (payload.get('ok') is False or payload.get('error')):
-                        event.update(ok=False, status='error' if event['side_effect'] == 'read_only' else 'uncertain', error=str(payload.get('error') or payload.get('warnings') or 'tool_result_failed'))
-                    else:
-                        called_tools.add(sig)
-                    empty = (
-                        isinstance(payload, dict) and 'rows' in payload and not payload['rows']
-                    ) or (
-                        tool_name == "search_knowledge_base" and isinstance(result, str)
-                        and result.strip() == "未检索到相关文档"
-                    )
-                    event['outcome'] = 'empty' if empty and event['ok'] else 'success' if event['ok'] else 'error'
-                except Exception as e:
-                    event.update(status="error" if event["side_effect"] == "read_only" else "uncertain", error=str(e))
-                event.update(duration_ms=round((time.perf_counter() - started) * 1000, 3),
-                             finished_at=datetime.now(timezone.utc).isoformat())
+                await persist()
+                if is_batch:
+                    await asyncio.gather(*(execute_call(event) for event in events))
+                else:
+                    await execute_call(events[0])
                 next_iteration = i + 1
                 # Save the complete output before preparing the budget-limited model view.
-                unproductive = event.get('outcome') in {'empty', 'error'} or not event['ok']
-                if unproductive and event['side_effect'] == 'read_only':
-                    stagnant = stagnant + 1 if last_unproductive_tool == tool_name else 1
-                    last_unproductive_tool = tool_name
+                called_tools.update(event["signature"] for event in events if event["ok"])
+                if all(event["side_effect"] == "read_only"
+                       and (not event["ok"] or event.get("outcome") == "empty") for event in events):
+                    key = events[0]["tool"] if not is_batch else "parallel_tools"
+                    stagnant = stagnant + 1 if last_unproductive_tool == key else 1
+                    last_unproductive_tool = key
                 else:
                     stagnant, last_unproductive_tool = 0, None
                 await persist()
-                if event["status"] == "uncertain":
+                if any(event["status"] == "uncertain" for event in events):
                     raise ToolExecutionUncertain("工具返回异常，无法确认副作用，需核对后再继续")
-                if event["ok"]:
-                    view = result_formatter(result) if result_formatter else str(result)
-                    observation += (
-                        f"\n--- 工具 {tool_name}({args}) 返回 ---\n"
-                        f"{view}\n"
-                    )
-                    trace[-1]["tool_result_preview"] = str(result)[:200]
-                else:
-                    observation += (
-                        f"\n--- 工具 {tool_name}({args}) 执行失败 ---\n{event['error']}\n"
-                    )
+                for event in events:
+                    name, args = event["tool"], event["args"]
+                    if event["ok"]:
+                        result = event["result"]
+                        view = result_formatter(result) if result_formatter else str(result)
+                        observation += f"\n--- 工具 {name}({args}) 返回 ---\n{view}\n"
+                        trace[-1]["tool_result_preview"] = str(result)[:200]
+                    else:
+                        observation += f"\n--- 工具 {name}({args}) 执行失败 ---\n{event['error']}\n"
                 await persist()
                 if stagnant >= 2:
                     termination_reason = 'no_progress'

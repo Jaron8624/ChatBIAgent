@@ -1,3 +1,4 @@
+import asyncio
 import json
 import sqlite3
 import unittest
@@ -11,6 +12,52 @@ from tools.mcp_protocol import MCPToolClient, MCPToolServer, ToolDefinition
 
 
 class ModelReplayTests(unittest.IsolatedAsyncioTestCase):
+    async def test_parallel_reads_settle_in_declared_order_through_real_mcp(self):
+        released = asyncio.Event()
+        finished = []
+        snapshots = []
+
+        async def handler(query):
+            if query == "first":
+                await asyncio.wait_for(released.wait(), timeout=1)
+            else:
+                released.set()
+            finished.append(query)
+            return query
+
+        async def save(progress):
+            snapshots.append(progress)
+
+        tool = ToolDefinition("lookup", "Lookup", {"type": "object"}, handler=handler,
+                              side_effect="read_only", parallel_safe=True)
+        server = MCPToolServer()
+        server.register_tool(tool)
+        client = MCPToolClient()
+        client.connect_local(server)
+        model = SimpleNamespace(ainvoke=AsyncMock(side_effect=[
+            SimpleNamespace(content=json.dumps({"action": "parallel_tools", "calls": [
+                {"tool": "lookup", "args": {"query": query}} for query in ("first", "second")
+            ]})),
+            SimpleNamespace(content=json.dumps({"action": "final", "answer": "both"})),
+        ]))
+        result = await ReActAgent(model=model).run("check", [tool], client.call_tool, save_progress=save)
+        self.assertEqual(finished, ["second", "first"])
+        self.assertEqual([event["result"] for event in result["tool_calls"]], ["first", "second"])
+        self.assertEqual([event["status"] for event in snapshots[0]["tool_calls"]], ["started", "started"])
+        self.assertEqual([event["status"] for event in snapshots[-1]["tool_calls"]], ["success", "success"])
+
+    async def test_batch_with_unapproved_tool_does_not_execute_any_call(self):
+        tools = [ToolDefinition("read", "Read", {}, side_effect="read_only", parallel_safe=True),
+                 ToolDefinition("write", "Write", {}, side_effect="write", parallel_safe=True)]
+        dispatch = AsyncMock()
+        model = SimpleNamespace(ainvoke=AsyncMock(side_effect=[
+            SimpleNamespace(content=json.dumps({"action": "parallel_tools",
+                "calls": [{"tool": "read"}, {"tool": "write"}]})),
+            SimpleNamespace(content=json.dumps({"action": "final", "answer": "no action"})),
+        ]))
+        await ReActAgent(model=model).run("check", tools, dispatch)
+        dispatch.assert_not_awaited()
+
     async def test_replays_real_react_loop_and_mcp_tool_after_empty_result(self):
         connection = sqlite3.connect(":memory:")
         self.addCleanup(connection.close)

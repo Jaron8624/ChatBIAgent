@@ -41,6 +41,7 @@ class ToolDefinition:
     category: str = "general"
     side_effect: str = "unknown"
     server_context: bool = False
+    parallel_safe: bool = False
 
 
 def _bind_query_arguments(schema, query, user_id, tenant_id):
@@ -112,6 +113,7 @@ class MCPToolServer:
                         "inputSchema": t.input_schema,
                         "category": t.category,
                         "side_effect": t.side_effect,
+                        "parallel_safe": t.parallel_safe,
                     }
                     for t in self._tools.values()
                 ]

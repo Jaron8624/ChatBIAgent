@@ -333,5 +333,6 @@ def register_recall_context_tool(mcp_server) -> None:
             handler=_recall_context,
             category="context",
             side_effect="read_only",
+            parallel_safe=True,
         )
     )

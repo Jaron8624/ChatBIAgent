@@ -92,4 +92,5 @@ def register_retrieval_tools(server):
         server.register_tool(ToolDefinition(name=name, description=DESCRIPTIONS[name],
             input_schema=model.model_json_schema(), handler=handler,
             category="knowledge" if name == "search_knowledge_base" else "memory",
-            side_effect="read_only", server_context=True))
+            side_effect="read_only", server_context=True,
+            parallel_safe=name in {"search_knowledge_base", "get_raw_conversation_by_summary_id"}))

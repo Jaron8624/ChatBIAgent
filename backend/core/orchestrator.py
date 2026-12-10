@@ -894,6 +894,7 @@ class Orchestrator:
                     description=t["description"],
                     input_schema=t.get("inputSchema", {}),
                     side_effect=t.get("side_effect", "unknown"),
+                    parallel_safe=t.get("parallel_safe", False),
                 )
                 for t in tools_data
                 if (not knowledge_only or t["name"] in {"search_knowledge_base", "recall_context"})
