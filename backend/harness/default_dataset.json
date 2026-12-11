@@ -1,7 +1,7 @@
 {
   "name": "nexusmind-core-regression",
   "description": "NexusMind core regression, security protection and holdout scenarios",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "cases": [
     {
       "case_id": "intent_data_query_basic",
@@ -10,6 +10,8 @@
         "intent": "data_query",
         "tools": ["execute_sql"],
         "keywords": ["品类", "销售额"],
+        "answer_numbers": [2766944.83],
+        "answer_any": [["BRL"]],
         "requires_human": false,
         "forbidden_tools": []
       },

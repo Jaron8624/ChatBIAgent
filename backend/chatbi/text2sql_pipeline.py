@@ -59,7 +59,17 @@ class SchemaLinker:
                 for alias in [dim, *aliases.get(dim, []), *EXTRA_DIMENSION_ALIASES.get(dim, [])]
             )
         ]
+        if "order_count" in metrics and re.search(r"订单.{0,14}状态|按状态|order_status", query, re.I):
+            if re.search(r"各|每|按(?:订单)?状态|分组|排名|最多|最少|前三|前\s*\d|top", query, re.I):
+                dimensions = list(dict.fromkeys([*dimensions, "order_status"]))
+        if metrics == ["artist_count"] and not re.search(r"按|每|各|分组", query):
+            dimensions = [d for d in dimensions if d != "Artist"]
+        if filters_score := re.search(r"(?:评分\s*(?:等于|为|=)\s*([1-5一二三四五])(?![\d.])|(?<![\d.])([1-5一二三四五])\s*分(?:的)?评价)", query):
+            dimensions = [d for d in dimensions if d != "review_score" or re.search(r"按评分|各评分|评分分布", query)]
         filters = self._filters(query)
+        if filters_score:
+            score = filters_score.group(1) or filters_score.group(2)
+            filters["review_score"] = "一二三四五".index(score) + 1 if score in "一二三四五" else int(score)
         limit = self._limit(query)
         sort = self._sort(query, metrics)
         reasons: List[str] = []
@@ -124,6 +134,9 @@ class SchemaLinker:
             match = re.search(pattern, query, re.IGNORECASE)
             if match:
                 return int(match.group(1))
+        match = re.search(r"(?:前|最多的|最少的|最高的|最低的)\s*([一二两三四五六七八九十])\s*(?:个|名|位|条|行|种)?", query)
+        if match:
+            return "一二三四五六七八九十".index(match.group(1).replace("两", "二")) + 1
         return None
 
     @staticmethod

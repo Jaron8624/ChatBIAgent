@@ -22,9 +22,10 @@ class HarnessService:
         self.store = store or HarnessStore()
         self.release_controller = ReleaseController(self.store)
         self.default_dataset_version_id = self._seed_default_dataset()
+        self.business_dataset_version_id = self._seed_default_dataset("business_e2e_dataset.json")
 
-    def _seed_default_dataset(self) -> str:
-        path = Path(__file__).with_name("default_dataset.json")
+    def _seed_default_dataset(self, filename="default_dataset.json") -> str:
+        path = Path(__file__).with_name(filename)
         payload = json.loads(path.read_text(encoding="utf-8"))
         cases = [EvalCase(
             case_id=item["case_id"],

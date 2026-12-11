@@ -189,13 +189,19 @@ CHINOOK_METRICS: Dict[str, MetricDefinition] = {
     ),
     "track_count": MetricDefinition(
         name="track_count",
-        display_name="曲目销量",
+        display_name="曲目数量",
         description="曲目目录数量 = COUNT(TrackId)，按流派/艺术家/专辑统计可售曲目；若问销量则需单独的 sales_track_count 指标",
         dataset="chinook",
         table="chinook.Track",
         aggregation="COUNTD",
         measure_column="TrackId",
         dimensions=["Genre", "Artist", "Album"],
+    ),
+    "artist_count": MetricDefinition(
+        name="artist_count", display_name="艺人数",
+        description="艺人目录中不同 ArtistId 的数量",
+        dataset="chinook", table="chinook.Artist",
+        aggregation="COUNTD", measure_column="ArtistId", dimensions=[],
     ),
     "genre_revenue": MetricDefinition(
         name="genre_revenue",
@@ -499,7 +505,12 @@ class MetricPlanCompiler:
 
         # 构建 FROM + JOIN
         join_dimensions = list(dict.fromkeys([*dimensions, *(key for key in filters if key in DIMENSION_MAP)]))
-        from_clause = self._build_from(metrics, join_dimensions)
+        from_clause = (
+            "olist_order_reviews_dataset"
+            if metrics == ["review_count"] and set(join_dimensions) <= {"review_score"}
+            and set(filters) <= {"review_score"}
+            else self._build_from(metrics, join_dimensions)
+        )
 
         # 构建 WHERE
         where_parts = []
@@ -589,6 +600,10 @@ class MetricPlanCompiler:
 
         if len(metrics) == 1 and ALL_METRICS[metrics[0]].from_clause:
             return ALL_METRICS[metrics[0]].from_clause
+        if metrics == ["artist_count"]:
+            if dim_names:
+                raise ValueError("艺人目录计数不支持当前分组")
+            return "chinook.Artist"
 
         if dataset == "olist":
             needs_items = bool(dim_names & {"seller_state", "product_category_name"} or
@@ -724,6 +739,21 @@ def match_composite_plan_by_query(query: str) -> Optional[str]:
     return None
 
 
+def explicit_count_metrics(query: str) -> list[str]:
+    """Count phrasing in the governed domains, independent of the classifier."""
+    if re.search(r"知识库|内部文档|表结构|字段含义|口径是什么|怎么(?:查|算)|为什么", query):
+        return []
+    patterns = {
+        "order_count": r"订单(?:总数|数量|量)|订单.{0,10}(?:多少|最多|最少)|(?:多少|最多|最少).{0,5}订单",
+        "review_count": r"评价(?:总数|数量|数)|评价.{0,10}多少|[1-5一二三四五]\s*分的?评价|评分\s*(?:等于|为|=)\s*[1-5]",
+        "artist_count": r"(?:艺人|艺术家|歌手)(?:总数|数量|数)|多少(?:位|个)?(?:艺人|艺术家|歌手)",
+        "track_count": r"(?:曲目|歌曲)(?:总数|数量|数)|多少(?:首|条)?(?:曲目|歌曲)",
+    }
+    catalog_only = not re.search(r"卖出|售出|销量|销售|购买|成交", query)
+    return [key for key, pattern in patterns.items() if re.search(pattern, query)
+            and (key not in {"track_count", "artist_count"} or catalog_only)]
+
+
 def match_metrics_by_query(query: str) -> List[str]:
     """基于业务别名从 query 中匹配可能相关的指标，并按数据域消除同义词歧义。"""
     query_lower = query.lower()
@@ -736,6 +766,8 @@ def match_metrics_by_query(query: str) -> List[str]:
         is_chinook = True
     aliases.update(EXTRA_METRIC_ALIASES)
     matched = [name for name, words in aliases.items() if any(word in query_lower for word in [name, *words])]
+    explicit = explicit_count_metrics(query)
+    matched = list(dict.fromkeys([*matched, *explicit]))
     # “收入/订单/数量”等词跨两个数据集同名；显式 Chinook 语境优先其指标，
     # 否则避免把 Olist 指标错误编译到 Chinook 问题。
     if is_chinook:

@@ -21,6 +21,13 @@ def describe_task(query):
     # a noun phrase or descriptive text does not justify another model loop.
     request = re.compile(r"查|看|统计|计算|分析|对比|比较|汇总|解释|列出|告诉")
     steps = parts if len(parts) > 1 and all(request.search(part) for part in parts) else (query,)
+    # "分别查 A 总数和 B 总数" shares one verb; the conjunction joins two
+    # complete aggregate requests. Keep any trailing filter on the full query.
+    count = r"(?:订单|评价)(?:总数|数量|量|数)"
+    paired = re.search(rf"分别(?:查询|统计|计算|查)(?:一下)?\s*(?:(Olist)\s*(?:的)?)?\s*({count})\s*[和与及]\s*({count})\s*(?:[。！？!？]?$|[，,]\s*(?:用(?:两|2)行列出各自的数字|分别列出(?:各自的)?(?:数字|结果))[。！]?$)", query, re.I)
+    if paired:
+        dataset = f" {paired[1]} " if paired[1] else ""
+        steps = tuple(f"统计{dataset}{metric}" for metric in paired.groups()[1:])
     sequential = bool(re.search(r"然后|接着|之后|根据(?:上面|该|这个|查询|结果)|再(?=查|看|算)", query))
     sources = []
     if re.search(r"知识库|内部文档|内部规定", query):

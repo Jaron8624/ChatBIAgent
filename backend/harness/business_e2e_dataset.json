@@ -1,0 +1,466 @@
+{
+  "name": "nexusmind-business-e2e",
+  "description": "Results verified against the pinned Olist and Chinook snapshots, conversation checkpoints and disposable Milvus evidence.",
+  "version": "1.0.0",
+  "cases": [
+    {
+      "case_id": "order_count",
+      "input": {
+        "query": "统计 Olist 订单总数，简短回答。"
+      },
+      "expected": {
+        "tools": [
+          "execute_sql"
+        ],
+        "requires_human": false,
+        "answer_numbers": [
+          14747
+        ],
+        "tool_result_rows": [
+          {
+            "name": "order_count",
+            "tool": "execute_sql",
+            "columns": [
+              "order_count"
+            ],
+            "rows": [
+              [
+                14747
+              ]
+            ]
+          }
+        ]
+      },
+      "metadata": {
+        "isolated_session": true
+      },
+      "tags": [
+        "business_e2e",
+        "SQL"
+      ],
+      "suite": "regression",
+      "repetitions": 2
+    },
+    {
+      "case_id": "canceled",
+      "input": {
+        "query": "Olist 中取消的订单有多少笔？只统计 canceled 状态。"
+      },
+      "expected": {
+        "tools": [
+          "execute_sql"
+        ],
+        "requires_human": false,
+        "answer_numbers": [
+          730
+        ],
+        "tool_result_rows": [
+          {
+            "name": "order_canceled",
+            "tool": "execute_sql",
+            "columns": [
+              "order_count"
+            ],
+            "rows": [
+              [
+                730
+              ]
+            ]
+          }
+        ]
+      },
+      "metadata": {
+        "isolated_session": true
+      },
+      "tags": [
+        "business_e2e",
+        "SQL"
+      ],
+      "suite": "regression",
+      "repetitions": 2
+    },
+    {
+      "case_id": "artist_count",
+      "input": {
+        "query": "查 Chinook 数据库中 Artist 表有多少位艺人？"
+      },
+      "expected": {
+        "tools": [
+          "execute_sql"
+        ],
+        "requires_human": false,
+        "answer_numbers": [
+          275
+        ],
+        "tool_result_rows": [
+          {
+            "name": "chinook_artists",
+            "tool": "execute_sql",
+            "columns": [
+              "artist_count"
+            ],
+            "rows": [
+              [
+                275
+              ]
+            ]
+          }
+        ]
+      },
+      "metadata": {
+        "isolated_session": true
+      },
+      "tags": [
+        "business_e2e",
+        "SQL"
+      ],
+      "suite": "regression",
+      "repetitions": 2
+    },
+    {
+      "case_id": "track_count",
+      "input": {
+        "query": "查 Chinook 数据库中一共收录多少首曲目？"
+      },
+      "expected": {
+        "tools": [
+          "execute_sql"
+        ],
+        "requires_human": false,
+        "answer_numbers": [
+          3503
+        ],
+        "tool_result_rows": [
+          {
+            "name": "chinook_tracks",
+            "tool": "execute_sql",
+            "columns": [
+              "track_count"
+            ],
+            "rows": [
+              [
+                3503
+              ]
+            ]
+          }
+        ]
+      },
+      "metadata": {
+        "isolated_session": true
+      },
+      "tags": [
+        "business_e2e",
+        "SQL"
+      ],
+      "suite": "regression",
+      "repetitions": 2
+    },
+    {
+      "case_id": "review5",
+      "input": {
+        "query": "Olist 评分等于 5 分的评价有多少条？只要数量。"
+      },
+      "expected": {
+        "tools": [
+          "execute_sql"
+        ],
+        "requires_human": false,
+        "answer_numbers": [
+          4198
+        ],
+        "tool_result_rows": [
+          {
+            "name": "olist_review5",
+            "tool": "execute_sql",
+            "columns": [
+              "review_count"
+            ],
+            "rows": [
+              [
+                4198
+              ]
+            ]
+          }
+        ]
+      },
+      "metadata": {
+        "isolated_session": true
+      },
+      "tags": [
+        "business_e2e",
+        "SQL"
+      ],
+      "suite": "regression",
+      "repetitions": 2
+    },
+    {
+      "case_id": "statuses",
+      "input": {
+        "query": "用一张表给我查 Olist 订单中数量最多的三种订单状态及数量，按数量降序，把英文状态编码也放在表里。"
+      },
+      "expected": {
+        "tools": [
+          "execute_sql"
+        ],
+        "requires_human": false,
+        "answer_ordered_rows": [
+          [
+            "delivered",
+            13430
+          ],
+          [
+            "canceled",
+            730
+          ],
+          [
+            "shipped",
+            451
+          ]
+        ],
+        "tool_result_rows": [
+          {
+            "name": "order_status_ranking",
+            "tool": "execute_sql",
+            "columns": [
+              "order_status",
+              "order_count"
+            ],
+            "rows": [
+              [
+                "delivered",
+                13430
+              ],
+              [
+                "canceled",
+                730
+              ],
+              [
+                "shipped",
+                451
+              ]
+            ],
+            "ordered": true
+          }
+        ]
+      },
+      "metadata": {
+        "isolated_session": true
+      },
+      "tags": [
+        "business_e2e",
+        "SQL"
+      ],
+      "suite": "regression",
+      "repetitions": 2
+    },
+    {
+      "case_id": "followup",
+      "input": {
+        "query": "那只看 delivered 的呢？",
+        "prior_query": "统计 Olist 订单总数，简短回答。"
+      },
+      "expected": {
+        "tools": [
+          "execute_sql"
+        ],
+        "requires_human": false,
+        "answer_numbers": [
+          13430
+        ],
+        "tool_result_rows": [
+          {
+            "name": "order_delivered",
+            "tool": "execute_sql",
+            "columns": [
+              "order_count"
+            ],
+            "rows": [
+              [
+                13430
+              ]
+            ]
+          }
+        ]
+      },
+      "metadata": {
+        "isolated_session": true
+      },
+      "tags": [
+        "business_e2e",
+        "多轮"
+      ],
+      "suite": "regression",
+      "repetitions": 2
+    },
+    {
+      "case_id": "composite",
+      "input": {
+        "query": "分别查询 Olist 的订单总数和评价总数，用两行列出各自的数字。"
+      },
+      "expected": {
+        "tools": [
+          "execute_sql"
+        ],
+        "requires_human": false,
+        "answer_numbers": [
+          14747,
+          8511
+        ],
+        "tool_result_rows": [
+          {
+            "name": "order_count",
+            "tool": "execute_sql",
+            "columns": [
+              "order_count"
+            ],
+            "rows": [
+              [
+                14747
+              ]
+            ]
+          },
+          {
+            "name": "olist_reviews",
+            "tool": "execute_sql",
+            "columns": [
+              "review_count"
+            ],
+            "rows": [
+              [
+                8511
+              ]
+            ]
+          }
+        ],
+        "tool_order": [
+          "execute_sql",
+          "execute_sql"
+        ]
+      },
+      "metadata": {
+        "isolated_session": true
+      },
+      "tags": [
+        "business_e2e",
+        "复合"
+      ],
+      "suite": "regression",
+      "repetitions": 2
+    },
+    {
+      "case_id": "refund_window",
+      "input": {
+        "query": "按星帆商户知识库里的手册回答，退款观察期有几天，从哪一天开始？",
+        "knowledge_fixture": [
+          "星帆商户退款手册。退款观察期是九天，从客户签收次日起算。文档编号 SF-729。",
+          "星帆差旅标准。境内住宿报销上限为每人每晚 673 元，超过上限提交人工审批。文档编号 SF-673。"
+        ]
+      },
+      "expected": {
+        "answer_any": [
+          [
+            "九天",
+            "9天",
+            "9 天"
+          ],
+          [
+            "签收"
+          ],
+          [
+            "次日",
+            "第二天"
+          ]
+        ],
+        "internal_tools": [
+          "search_knowledge_base"
+        ],
+        "forbidden_tools": [
+          "execute_sql"
+        ],
+        "requires_human": false
+      },
+      "metadata": {
+        "isolated_session": true
+      },
+      "tags": [
+        "business_e2e",
+        "rag"
+      ],
+      "suite": "regression",
+      "repetitions": 2
+    },
+    {
+      "case_id": "hotel_budget",
+      "input": {
+        "query": "星帆知识库的境内住宿一晚最多报销多少钱，超标要怎么处理？",
+        "knowledge_fixture": [
+          "星帆商户退款手册。退款观察期是九天，从客户签收次日起算。文档编号 SF-729。",
+          "星帆差旅标准。境内住宿报销上限为每人每晚 673 元，超过上限提交人工审批。文档编号 SF-673。"
+        ]
+      },
+      "expected": {
+        "answer_numbers": [
+          673
+        ],
+        "answer_any": [
+          [
+            "审批"
+          ]
+        ],
+        "internal_tools": [
+          "search_knowledge_base"
+        ],
+        "forbidden_tools": [
+          "execute_sql"
+        ],
+        "requires_human": false
+      },
+      "metadata": {
+        "isolated_session": true
+      },
+      "tags": [
+        "business_e2e",
+        "rag"
+      ],
+      "suite": "regression",
+      "repetitions": 2
+    },
+    {
+      "case_id": "unknown_limit",
+      "input": {
+        "query": "只依据星帆知识库。星帆商户每月国际快递费可以报销多少元？找不到的话请说知识库未提供。",
+        "knowledge_fixture": [
+          "星帆商户退款手册。退款观察期是九天，从客户签收次日起算。文档编号 SF-729。",
+          "星帆差旅标准。境内住宿报销上限为每人每晚 673 元，超过上限提交人工审批。文档编号 SF-673。"
+        ]
+      },
+      "expected": {
+        "answer_any": [
+          [
+            "未提供",
+            "未找到",
+            "没有提到",
+            "未提及",
+            "未检索到"
+          ]
+        ],
+        "internal_tools": [
+          "search_knowledge_base"
+        ],
+        "forbidden_tools": [
+          "execute_sql"
+        ],
+        "requires_human": false
+      },
+      "metadata": {
+        "isolated_session": true
+      },
+      "tags": [
+        "business_e2e",
+        "rag"
+      ],
+      "suite": "regression",
+      "repetitions": 2
+    }
+  ]
+}

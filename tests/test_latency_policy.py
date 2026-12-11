@@ -17,6 +17,22 @@ def fixture():
 
 
 class CountPolicy(unittest.TestCase):
+    def test_business_counts_keep_scope_group_and_score(self):
+        from chatbi.text2sql_pipeline import SemanticCompilerRouter
+        router = SemanticCompilerRouter()
+        cases = (
+            ("查 Chinook 数据库中 Artist 表有多少位艺人？", ("FROM chinook.Artist", "artist_count")),
+            ("查 Chinook 数据库中收录多少首曲目？", ("FROM chinook.Track", "track_count")),
+            ("Olist 评分等于 5 分的评价有多少条？", ("FROM olist_order_reviews_dataset", "review_score = '5'")),
+            ("Olist 订单中数量最多的三种订单状态", ("GROUP BY olist_orders_dataset.order_status", "LIMIT 3")),
+        )
+        for query, parts in cases:
+            with self.subTest(query=query):
+                result = router.compile_if_supported(query)
+                self.assertTrue(result["compiled"], result)
+                for part in parts:
+                    self.assertIn(part, result["sql"])
+
     def test_closed_grammar(self):
         for query in ['统计 Olist 的订单总数，请简短回答。','那订单量只看 delivered 状态呢？请简短回答。']:
             self.assertTrue(scalar_count_request(query),query)
@@ -75,6 +91,31 @@ class Routing(unittest.TestCase):
 
 
 class Review(unittest.IsolatedAsyncioTestCase):
+    async def test_no_sql_evidence_never_streams_the_model_draft(self):
+        agent = Orchestrator.__new__(Orchestrator)
+        agent._emit = AsyncMock()
+        for event in (
+            {"tool_name": "get_table_schema", "status": "success", "result": "2,439"},
+            {"tool_name": "execute_sql", "status": "success", "result": '{"error": "not executed"}'},
+        ):
+            result = await agent._synthesize_node({"query": "评价有多少条", "intent": "data_query",
+                "final_response": "2,439", "tool_events": [event]})
+            self.assertIn("没有成功执行", result["final_response"])
+        self.assertNotIn("2,439", str(agent._emit.call_args_list))
+
+    async def test_reviewer_receives_only_successful_retrieval_evidence(self):
+        judge = ReflectionAgent.__new__(ReflectionAgent)
+        judge.model = SimpleNamespace(ainvoke=AsyncMock(return_value=SimpleNamespace(
+            content='{"passed":true,"feedback":""}')))
+        result = await judge.process({"query": "退款观察期多久", "final_response": "9天",
+            "tool_events": [
+                {"tool_name": "search_knowledge_base", "status": "success", "result": "原文：九天。"},
+                {"tool_name": "search_knowledge_base", "status": "error", "result": "错误返回"},
+            ]})
+        self.assertTrue(result["reflection_passed"])
+        self.assertIn("原文：九天。", str(judge.model.ainvoke.call_args))
+        self.assertNotIn("错误返回", str(judge.model.ainvoke.call_args))
+
     async def test_only_exact_verified_answer_skips_judge(self):
         agent=Orchestrator.__new__(Orchestrator);agent._emit=AsyncMock()
         agent.monitor=SimpleNamespace(record=lambda *a,**k:None)

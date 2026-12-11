@@ -1,7 +1,9 @@
 """Conservative per-request performance choices; never bypass access or SQL guards."""
+import json
 import math
 import os
 import re
+from decimal import Decimal, InvalidOperation
 
 
 def enabled(name):
@@ -46,3 +48,62 @@ def verified_count_answer(query, routed, guarded):
 def review_before_publish(query):
     return enabled('ORCHESTRATOR_SELECTIVE_REVIEW') and bool(re.search(
         r'退款|支付|转账|删除|个人信息|隐私|执行操作|修改订单', str(query or '')))
+
+
+def successful_sql(event):
+    if event.get("tool_name") != "execute_sql" or event.get("status") != "success":
+        return None
+    value = event.get("result")
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return None
+    if (isinstance(value, dict) and not value.get("error") and value.get("ok") is not False
+            and isinstance(value.get("columns"), list) and value["columns"]
+            and isinstance(value.get("rows"), list)):
+        return value
+    return None
+
+
+def rendered_counts(results):
+    """Render supported count shapes directly from guarded result rows."""
+    labels = {"order_count": "订单数", "review_count": "评价数",
+              "artist_count": "艺人数", "track_count": "曲目数"}
+    if not results or any(not r or r.get("warnings") or r.get("repaired") for r in results):
+        return None
+    if len(results) == 1 and results[0]["columns"] == ["order_status", "order_count"]:
+        rows = results[0]["rows"]
+        if not rows or len(rows) != results[0].get("row_count", len(rows)):
+            return None
+        return "| 订单状态 | 订单数 |\n| --- | ---: |\n" + "\n".join(
+            f"| {str(status).replace('|', '')} | {count} |" for status, count in rows)
+    details = []
+    for result in results:
+        keys, values = result["columns"], result["rows"]
+        if len(keys) != 1 or keys[0] not in labels or len(values) != 1 or len(values[0]) != 1:
+            return None
+        value = values[0][0]
+        if type(value) is not int or value < 0 or keys[0] in [k for k, _ in details]:
+            return None
+        details.append((keys[0], value))
+    return "\n".join(f"{labels[key]}：{value:,}" for key, value in details)
+
+
+def rendered_category_revenue(query, guarded, limit):
+    if (re.search(r"图|趋势|分析|占比|环比|同比|对比|解读|变化|预测|原因|建议", query)
+            or guarded.columns != ["product_category_name", "sales_revenue"]
+            or not guarded.rows or len(guarded.rows) > 50 or guarded.repaired):
+        return None
+    try:
+        pairs = [(str(label).replace("|", "").replace("\n", " "), Decimal(str(value)))
+                 for label, value in guarded.rows]
+        if any(not value.is_finite() for _, value in pairs):
+            return None
+    except (InvalidOperation, ValueError):
+        return None
+    header = "各品类销售额（BRL）"
+    if limit is None:
+        header += f"，合计 {sum(value for _, value in pairs):,.2f} BRL"
+    return header + "\n\n| 品类 | 销售额（BRL） |\n| --- | ---: |\n" + "\n".join(
+        f"| {label} | {value:,.2f} |" for label, value in pairs)

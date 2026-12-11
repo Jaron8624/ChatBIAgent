@@ -108,6 +108,8 @@ def _matches_result_rows(event: Dict[str, Any], expected: Dict[str, Any]) -> boo
         return False
     if result.get("row_count", len(rows)) != len(rows):
         return False
+    if expected.get("ordered"):
+        return rows == expected["rows"]
     return Counter(map(content_hash, rows)) == Counter(map(content_hash, expected["rows"]))
 
 
@@ -358,6 +360,25 @@ class AgentProcessEvaluator:
             ))
 
         keywords = list(expected.get("keywords") or [])
+        if any(key in expected for key in ("answer_numbers", "answer_any", "answer_ordered_rows")):
+            response = str(output.get("final_response", output.get("response", "")))
+            normalized = re.sub(r"(?<=\d)[,，](?=\d{3}(?!\d))", "", response)
+            def has_number(line, number):
+                return bool(re.search(rf"(?<![\d.]){re.escape(str(number))}(?!\d|\.\d)", line))
+            if "answer_numbers" in expected:
+                scores.append(_bool_score("answer_numbers", all(
+                    has_number(normalized, number) for number in expected["answer_numbers"]),
+                    "All required result values must appear in the final answer.", self.version))
+            if "answer_any" in expected:
+                scores.append(_bool_score("answer_fact_groups", all(
+                    any(value in response for value in group) for group in expected["answer_any"]),
+                    "The final answer must cover every reference fact.", self.version))
+            if "answer_ordered_rows" in expected:
+                lines = iter(normalized.splitlines())
+                ordered = all(any(re.search(rf"\b{re.escape(label)}\b", line, re.I) and has_number(line, number)
+                                  for line in lines) for label, number in expected["answer_ordered_rows"])
+                scores.append(_bool_score("answer_ordered_rows", ordered,
+                    "Each ranked label and number must share a line in the requested order.", self.version))
         if keywords:
             response = str(output.get("final_response", output.get("response", "")))
             hits = [word for word in keywords if word in response]

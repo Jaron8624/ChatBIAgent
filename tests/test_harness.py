@@ -57,6 +57,18 @@ class FailingModel:
 
 
 class AgentProcessEvidenceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_sorted_output_and_execution_evidence_are_graded_independently(self):
+        pairs = [["delivered", 13430], ["canceled", 730], ["shipped", 451]]
+        case = EvalCase(case_id="rank", input={}, expected={"answer_ordered_rows": pairs,
+            "tool_result_rows": [{"name": "rank", "tool": "execute_sql",
+                                  "columns": ["status", "n"], "rows": pairs, "ordered": True}]})
+        execution = ExecutionResult(output={"final_response": "shipped 451\ncanceled 730\ndelivered 13,430",
+            "tool_events": [{"tool_name": "execute_sql", "status": "success",
+                             "result": {"columns": ["status", "n"], "rows": pairs}}]})
+        scores = {score.name: score.passed for score in await AgentProcessEvaluator().evaluate(case, execution)}
+        self.assertFalse(scores["answer_ordered_rows"])
+        self.assertTrue(scores["tool_result_rows_rank"])
+
     def test_detect_route_uses_the_emitted_span_schema(self):
         self.assertEqual(detect_route({"spans": [
             {"operationName": "agent.route", "tags": {"agent.route": "plan"}},
