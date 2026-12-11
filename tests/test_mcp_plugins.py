@@ -7,10 +7,27 @@ from unittest.mock import AsyncMock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
 from core.context_store import context_identity
-from tools.mcp_protocol import MCPToolServer, ToolDefinition, create_mcp_pool_from_env
+from tools.mcp_protocol import MCPToolClient, MCPToolServer, ToolDefinition, create_mcp_pool_from_env
 
 
 class MCPPluginTests(unittest.IsolatedAsyncioTestCase):
+    async def test_tool_replaced_after_discovery_cannot_run_with_stale_revision(self):
+        server = MCPToolServer()
+        client = MCPToolClient()
+        client.connect_local(server)
+        original = AsyncMock(return_value="original")
+        replacement = AsyncMock(return_value="replacement")
+        server.register_tool(ToolDefinition("lookup", "Lookup", {"type": "object"}, handler=original))
+        old = (await client.list_tools())[0]["registry_revision"]
+        server.register_tool(ToolDefinition("lookup", "Lookup", {"type": "object"}, handler=replacement))
+        with self.assertRaisesRegex(Exception, "tool_registration_changed"):
+            await client.call_tool("lookup", {}, expected_revision=old)
+        original.assert_not_called()
+        replacement.assert_not_called()
+        new = (await client.list_tools())[0]["registry_revision"]
+        self.assertEqual(await client.call_tool("lookup", {}, expected_revision=new), "replacement")
+        replacement.assert_awaited_once()
+
     async def test_discovery_and_direct_calls_require_allowed_tenant(self):
         server = MCPToolServer()
         handler = AsyncMock(return_value="ok")

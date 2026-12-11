@@ -12,6 +12,7 @@ MCP (Model Context Protocol) 工具协议实现
 """
 
 import os
+from copy import deepcopy
 import json
 import inspect
 import math
@@ -21,7 +22,7 @@ from jsonschema import ValidationError, validate as validate_json_schema
 import asyncio
 import logging
 from typing import Dict, List, Optional, Any, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from dotenv import load_dotenv
 from langchain_openai import ChatOpenAI  # noqa: F401 保留，便于回退 LLM_PROVIDER
 from infra.llm_provider import create_chat_model
@@ -76,11 +77,15 @@ class MCPToolServer:
 
     def __init__(self):
         self._tools: Dict[str, ToolDefinition] = {}
+        self._tool_revisions: Dict[str, int] = {}
+        self._last_revision = 0
         self._call_log: List[Dict] = []
 
     def register_tool(self, tool: ToolDefinition):
         """注册工具"""
-        self._tools[tool.name] = tool
+        self._tools[tool.name] = replace(tool, input_schema=deepcopy(tool.input_schema))
+        self._last_revision += 1
+        self._tool_revisions[tool.name] = self._last_revision
         logger.info(f"MCP 工具已注册: {tool.name}")
 
     def register(
@@ -112,10 +117,11 @@ class MCPToolServer:
                     {
                         "name": t.name,
                         "description": t.description,
-                        "inputSchema": t.input_schema,
+                        "inputSchema": deepcopy(t.input_schema),
                         "category": t.category,
                         "side_effect": t.side_effect,
                         "parallel_safe": t.parallel_safe,
+                        "registry_revision": self._tool_revisions[t.name],
                     }
                     for t in self._tools.values()
                     if tenant_allowed(t.plugin_tenants)
@@ -125,7 +131,7 @@ class MCPToolServer:
         }
 
     @traced_operation("tool.call", layer="L3", stage="tool")
-    async def call_tool(self, name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
+    async def call_tool(self, name: str, arguments: Dict[str, Any], *, expected_revision: int | None = None) -> Dict[str, Any]:
         """tools/call 标准响应"""
         tool = self._tools.get(name)
         from infra.tracing import current_trace
@@ -142,6 +148,8 @@ class MCPToolServer:
                 "error": {"code": -32601, "message": f"Tool not found: {name}"},
                 "id": None,
             }
+        if expected_revision is not None and self._tool_revisions.get(name) != expected_revision:
+            return {"jsonrpc": "2.0", "error": {"code": -32010, "message": "tool_registration_changed"}, "id": None}
 
         if not tool.handler:
             return {
@@ -221,10 +229,10 @@ class MCPToolClient:
             return result.get("result", {}).get("tools", [])
         return []
 
-    async def call_tool(self, name: str, arguments: Dict[str, Any]) -> str:
+    async def call_tool(self, name: str, arguments: Dict[str, Any], *, expected_revision: int | None = None) -> str:
         """调用工具并返回文本结果"""
         if hasattr(self, "_local_server"):
-            result = await self._local_server.call_tool(name, arguments)
+            result = await self._local_server.call_tool(name, arguments, expected_revision=expected_revision)
             if "error" in result:
                 raise Exception(result["error"]["message"])
             contents = result.get("result", {}).get("content", [])
@@ -401,6 +409,7 @@ class MCPToolRouter:
             return []
 
         # 3. LLM 重排
+        revisions = {item["name"]: item.get("registry_revision") for item in tools_data}
         top_tools = await self.reranker.rerank(rewritten, candidate_tools, top_k)
 
         # 4. 执行选中的工具
@@ -411,7 +420,9 @@ class MCPToolRouter:
             args = arguments_by_tool[tool.name]
             call_started = time.perf_counter()
             try:
-                result = await self.client.call_tool(tool.name, args)
+                revision = revisions.get(tool.name)
+                captured = {"expected_revision": revision} if revision is not None else {}
+                result = await self.client.call_tool(tool.name, args, **captured)
                 # 带工具名前缀：供 synthesize 展示来源、供评测提取 called_tools
                 results.append(f"{tool.name}: {result}")
                 self.last_tool_events.append({

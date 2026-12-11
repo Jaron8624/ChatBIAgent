@@ -894,6 +894,7 @@ class Orchestrator:
 
             # 工具池：从 MCP Server 取全部已注册工具
             tools_data = await self.mcp_router.client.list_tools()
+            revisions = {item["name"]: item.get("registry_revision") for item in tools_data}
             from tools.mcp_protocol import ToolDefinition
             tool_defs = [
                 ToolDefinition(
@@ -921,7 +922,9 @@ class Orchestrator:
                     if item is None:
                         raise PermissionError("当前会话中不存在此工具证据")
                     return item.get("result", "")
-                return await self.mcp_router.client.call_tool(tool_name, args)
+                revision = revisions.get(tool_name)
+                captured = {"expected_revision": revision} if revision is not None else {}
+                return await self.mcp_router.client.call_tool(tool_name, args, **captured)
 
             from core.context_manager import ToolResultTruncator
             truncator = ToolResultTruncator()
