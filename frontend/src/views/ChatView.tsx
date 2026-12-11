@@ -42,6 +42,12 @@ interface SessionResumePayload {
   messages: { role: string; content: string; interrupted?: boolean }[]
 }
 
+interface QueuedInput {
+  id: string
+  query: string
+  knowledge_base_id?: string
+}
+
 const HELP_CARDS = [
   { title: '查订单量', quote: '查询 Olist 订单总数' },
   { title: '按州排名', quote: '查询 Olist 销售额最高的三个州' },
@@ -297,6 +303,11 @@ export default function ChatView({
   )
   const [input, setInput] = useState('')
   const [busy, setBusy] = useState(false)
+  const [pendingInputs, setPendingInputs] = useState<QueuedInput[]>([])
+  const [inboxError, setInboxError] = useState('')
+  const [submittingInput, setSubmittingInput] = useState(false)
+  const submissionRef = useRef<QueuedInput | null>(null)
+  const queueSubmitting = useRef(false)
   const [sessionId, setSessionId] = useState(() =>
     initialSession?.session_id || localStorage.getItem('nexusmind.activeSessionId') || `web-${Date.now()}`,
   )
@@ -370,9 +381,47 @@ export default function ChatView({
     }
   }, [initialSession, onInitialSessionLoaded, busy, sessionId])
 
-  const send = async (text?: string) => {
+  const inboxPath = `/session/${encodeURIComponent(sessionId)}/inbox`
+  const refreshInbox = async () => {
+    if (!sessionId.startsWith('sess_')) return
+    const result = await api.get<{ pending: QueuedInput[] }>(inboxPath)
+    setPendingInputs(result.pending)
+  }
+  useEffect(() => {
+    if (!sessionId.startsWith('sess_')) return
+    const controller = new AbortController()
+    api.get<{ pending: QueuedInput[] }>(inboxPath, controller.signal)
+      .then(result => { if (!controller.signal.aborted) setPendingInputs(result.pending) })
+      .catch(() => {})
+    return () => controller.abort()
+  }, [sessionId, inboxPath, busy])
+
+  const send = async (text?: string, item?: QueuedInput) => {
     const query = (text ?? input).trim()
-    if (!query || busy) return
+    if (!query) return
+    if (busy || (!item && pendingInputs.length > 0)) {
+      if (!sessionId.startsWith('sess_') || queueSubmitting.current || item) return
+      queueSubmitting.current = true
+      setSubmittingInput(true)
+      const previous = submissionRef.current
+      const selection = kbId || undefined
+      const entry = previous?.query === query && previous.knowledge_base_id === selection
+        ? previous : { id: crypto.randomUUID(), query, knowledge_base_id: selection }
+      submissionRef.current = entry
+      try {
+        await api.post(inboxPath, entry)
+        setInboxError('')
+        setInput(current => current.trim() === query ? '' : current)
+        if (submissionRef.current?.id === entry.id) submissionRef.current = null
+        await refreshInbox()
+      } catch (e) {
+        setInboxError((e as Error).message)
+      } finally {
+        queueSubmitting.current = false
+        setSubmittingInput(false)
+      }
+      return
+    }
     didRestore.current = true
     setInput('')
     setBusy(true)
@@ -403,6 +452,7 @@ export default function ChatView({
           user_id: getApiContext().userId,
           session_id: sessionId,
           knowledge_base_id: kbId || undefined,
+          queued_input_id: item?.id,
           messages: history,
         },
         (evt: StreamEvent) => {
@@ -527,6 +577,15 @@ export default function ChatView({
 
   const composer = (
     <form className="chat-composer" onSubmit={(event) => { event.preventDefault(); void send() }}>
+      {!!pendingInputs.length && <ol aria-label="下一轮队列">
+        {pendingInputs.map((entry, index) => <li key={entry.id}>
+          <span>{entry.query}</span>{' '}
+          {index === 0 && <button type="button" disabled={busy} onClick={() => void send(entry.query, entry)}>运行下一条</button>}{' '}
+          <button type="button" onClick={() => void api.del(`${inboxPath}/${entry.id}`)
+            .then(refreshInbox).catch((e: Error) => setInboxError(e.message))}>移除</button>
+        </li>)}
+      </ol>}
+      {inboxError && <small role="alert">{inboxError}</small>}
       <textarea aria-label="输入问题" placeholder="输入你的分析问题…" rows={2}
         value={input} onChange={(event) => setInput(event.target.value)}
         onKeyDown={(event) => {
@@ -544,9 +603,11 @@ export default function ChatView({
           )}
         </select>
         <span className="composer-model">{modelUsed || '数据分析'}</span>
+        {busy && sessionId.startsWith('sess_') && <button className="btn small" type="submit" disabled={!input.trim() || submittingInput}>加入下一轮</button>}
         {busy
           ? <button type="button" className="composer-send" title="停止" aria-label="停止" onClick={() => abortRef.current?.abort()}><Square size={15} fill="currentColor" /></button>
-          : <button type="submit" className="composer-send" title="发送" aria-label="发送" disabled={!input.trim()}><ArrowUp size={19} /></button>}
+          : <button type="submit" className="composer-send" title={pendingInputs.length ? '加入下一轮' : '发送'}
+              aria-label={pendingInputs.length ? '加入下一轮' : '发送'} disabled={!input.trim() || submittingInput}><ArrowUp size={19} /></button>}
       </div>
     </form>
   )

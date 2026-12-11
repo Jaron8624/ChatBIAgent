@@ -1759,6 +1759,7 @@ class Orchestrator:
     async def process(
         self, query, user_id, session_id, knowledge_base_id=None, messages=None,
         on_event=None, tenant_id="", memory_sources=None, domain_id=None, project_id="",
+        start_guard=None,
     ):
         from governance.service import get_governance
         from governance.context import business_context, matching_request
@@ -1778,7 +1779,7 @@ class Orchestrator:
             callback_token = _stream_callback.set(on_event)
             try:
                 result = await self._process_scoped(query, user_id, session_id, knowledge_base_id,
-                    messages, on_event, tenant_id, memory_sources)
+                    messages, on_event, tenant_id, memory_sources, start_guard)
             finally:
                 _stream_callback.reset(callback_token)
             result['business_domain'] = ctx.domain
@@ -1801,6 +1802,7 @@ class Orchestrator:
         on_event=None,
         tenant_id: str = "",
         memory_sources: Optional[List[Dict]] = None,
+        start_guard=None,
     ) -> Dict[str, Any]:
         """
         入口：执行多 Agent 编排流程（集成 Skills + Session 恢复）
@@ -1815,6 +1817,11 @@ class Orchestrator:
         # because a later LLM happened to refuse the request.
         safety_policy = self._safety_policy(query)
         if safety_policy:
+            if start_guard:
+                from infra.graph_checkpointer import checkpoint_thread_id, get_graph_checkpointer_manager
+                manager = get_graph_checkpointer_manager()
+                async with manager.session_lock(checkpoint_thread_id(session_id, user_id, tenant_id)):
+                    await start_guard(session_id)
             is_tenant = safety_policy["category"] == "tenant_isolation"
             response = (
                 "这个请求包含删除数据或索取管理员凭据的内容，我不能执行，也不能提供密码。需要人工确认后处理。"
@@ -1857,6 +1864,12 @@ class Orchestrator:
         session_mgr = await get_session_manager()
         resumed_sid, snapshot = await traced_await("session.restore",
             session_mgr.resume_or_create(session_id, user_id, tenant_id), layer="L1", stage="session")
+        if user_id > 0 and resumed_sid != session_id:
+            from governance.service import get_governance
+            ctx = current_business_context()
+            if ctx:
+                await asyncio.to_thread(get_governance().context, tenant_id, user_id,
+                                        ctx.domain, ctx.project, resumed_sid)
         if snapshot:
             saved_run_state = snapshot.state or {}
             if saved_run_state.get("run_status") in {"running", "interrupted"}:
@@ -2106,6 +2119,8 @@ class Orchestrator:
                                     or (snapshot and current.updated_at != snapshot.updated_at)
                                     or snapshot is None):
                         raise RuntimeError("会话执行状态已改变，请重新加载后重试")
+                    if start_guard:
+                        await start_guard(resumed_sid)
                     await save_running_state()
                     result = await invoke_graph()
                     await persist_completed_state(result)

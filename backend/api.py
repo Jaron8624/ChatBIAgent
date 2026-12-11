@@ -12,6 +12,7 @@ from fastapi import (
     Depends,
 )
 from typing import List, Dict, Optional
+from pydantic import BaseModel, Field
 import logging
 import sys
 import asyncio
@@ -624,6 +625,41 @@ async def chat_orchestrate_stream(
     knowledge_base_id = body.get("knowledge_base_id")
     messages = _sanitize_client_messages(body.get("messages", []))
 
+    inbox_guard = {}
+    if "queued_input_id" in body:
+        from infra.session_inbox import InboxConflict, SessionInbox
+        try:
+            input_id = uuid.UUID(str(body["queued_input_id"]))
+            inbox = SessionInbox(session_id, user_id, tenant_id)
+            item = await inbox.head(input_id)
+        except KeyError:
+            raise HTTPException(status_code=404, detail="session_not_found")
+        except (InboxConflict, ValueError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
+        query = item["query"]
+        knowledge_base_id = item.get("knowledge_base_id")
+        messages = []
+        body.pop("memory_sources", None)
+        body.pop("domain_id", None)
+        body.pop("project_id", None)
+
+        async def start_queued(verified_session_id):
+            if verified_session_id != session_id:
+                raise RuntimeError("queued_session_changed")
+            session = await (await get_session_manager()).resume_session(session_id, user_id, tenant_id)
+            if session is None or session.state.get("run_status") in {"running", "interrupted"}:
+                raise RuntimeError("queued_session_not_idle")
+            from governance.context import current
+            from infra.graph_checkpointer import checkpoint_run_thread_id
+            if previous_run := session.state.get("last_run_id"):
+                graph = await inbox.manager.thread_snapshot(checkpoint_run_thread_id(inbox.thread, previous_run))
+                ctx = current()
+                if not ctx or graph.values.get("business_domain") != ctx.domain:
+                    raise RuntimeError("queued_session_domain_unverified")
+            await inbox.transition(input_id, start=True)
+
+        inbox_guard["start_guard"] = start_queued
+
     if not query:
         raise HTTPException(status_code=400, detail="query 不能为空")
 
@@ -655,6 +691,7 @@ async def chat_orchestrate_stream(
                             tenant_id=tenant_id,
                             memory_sources=body.get("memory_sources"),
                             domain_id=body.get("domain_id"), project_id=body.get("project_id", ""),
+                            **inbox_guard,
                         )
                     usage = tracker.snapshot()
                     if usage["calls"] == 0 and result.get("usage_available"):
@@ -1883,6 +1920,51 @@ async def resume_session(
         "messages": messages,
         "summary": snapshot.summary,
     }
+
+
+class QueuedSessionInput(BaseModel):
+    id: uuid.UUID
+    query: str = Field(min_length=1, max_length=20000)
+    knowledge_base_id: str | None = Field(default=None, max_length=128)
+
+
+async def _inbox_result(operation):
+    from infra.session_inbox import InboxConflict
+    try:
+        return await operation
+    except KeyError:
+        raise HTTPException(status_code=404, detail="session_not_found")
+    except InboxConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+
+
+@router.get("/session/{session_id}/inbox")
+async def list_session_inbox(session_id: str, user_info=Depends(require_permission(Permission.CHAT))):
+    from infra.session_inbox import SessionInbox
+    inbox = SessionInbox(session_id, user_info["user_id"], user_info["tenant_id"])
+    return {"pending": await _inbox_result(inbox.pending())}
+
+
+@router.post("/session/{session_id}/inbox")
+async def enqueue_session_input(session_id: str, item: QueuedSessionInput,
+                                user_info=Depends(require_permission(Permission.CHAT))):
+    from infra.session_inbox import SessionInbox
+    query = item.query.strip()
+    if not query:
+        raise HTTPException(status_code=422, detail="query 不能为空")
+    inbox = SessionInbox(session_id, user_info["user_id"], user_info["tenant_id"])
+    return await _inbox_result(inbox.enqueue(item.id, {
+        "query": query, "knowledge_base_id": item.knowledge_base_id,
+    }))
+
+
+@router.delete("/session/{session_id}/inbox/{input_id}")
+async def cancel_session_input(session_id: str, input_id: uuid.UUID,
+                               user_info=Depends(require_permission(Permission.CHAT))):
+    from infra.session_inbox import SessionInbox
+    inbox = SessionInbox(session_id, user_info["user_id"], user_info["tenant_id"])
+    await _inbox_result(inbox.transition(input_id, start=False))
+    return {"success": True}
 
 
 @router.get("/session/{session_id}/execution")
