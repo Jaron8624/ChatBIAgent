@@ -469,73 +469,55 @@ class ExternalMCPServer:
         self.env = env or {}
         self.url = url
         self.headers = headers or {}
-        self._stack = None      # contextlib.AsyncExitStack，托管传输通道与 session 生命周期
+        self._owner_task = None
+        self._ready = None
+        self._shutdown = None
         self._session = None    # mcp.ClientSession
         self._connected = False
         self._tools: List[Dict] = []
 
     async def connect(self) -> bool:
-        """连接外部 MCP Server：SDK 完成 initialize 握手与版本协商 → tools/list 发现工具"""
+        """Share a connection task without binding its lifetime to a request."""
+        if self._owner_task is None or self._owner_task.done():
+            self._ready = asyncio.get_running_loop().create_future()
+            self._shutdown = asyncio.Event()
+            self._owner_task = asyncio.create_task(self._serve(self._ready, self._shutdown))
+        return await asyncio.shield(self._ready)
+
+    async def _serve(self, ready, shutdown):
+        # MCP's AnyIO task groups must exit in the task that entered them.
         try:
             from contextlib import AsyncExitStack
             from mcp import ClientSession, StdioServerParameters
-
-            self._stack = AsyncExitStack()
-            if self.url:
-                from mcp.client.streamable_http import streamablehttp_client
-
-                logger.info(f"外部 MCP Server [{self.name}] HTTP 连接: {self.url}")
-                read, write, _ = await self._stack.enter_async_context(
-                    streamablehttp_client(self.url, headers=self.headers or None)
-                )
-            elif self.command:
-                from mcp.client.stdio import stdio_client
-
-                logger.info(
-                    f"外部 MCP Server [{self.name}] stdio 启动: {self.command} {' '.join(self.args)}"
-                )
-                env = {**os.environ, **self.env} if self.env else None
-                params = StdioServerParameters(
-                    command=self.command, args=self.args, env=env
-                )
-                read, write = await self._stack.enter_async_context(
-                    stdio_client(params)
-                )
-            else:
-                logger.error(f"外部 MCP Server [{self.name}] 缺少 command 或 url 配置")
-                return False
-
-            self._session = await self._stack.enter_async_context(
-                ClientSession(read, write)
-            )
-            # initialize 握手由 SDK 完成（含 protocolVersion 协商与 capabilities 声明）
-            init_result = await asyncio.wait_for(
-                self._session.initialize(), timeout=15.0
-            )
-            logger.info(
-                f"外部 MCP Server [{self.name}] 握手成功: "
-                f"{init_result.serverInfo.name} v{init_result.serverInfo.version}"
-            )
-
-            tools_result = await self._session.list_tools()
-            self._tools = [
-                {
-                    "name": t.name,
-                    "description": t.description or "",
-                    "inputSchema": t.inputSchema,
-                }
-                for t in tools_result.tools
-            ]
-            self._connected = True
-            logger.info(
-                f"外部 MCP Server [{self.name}] 连接成功，发现 {len(self._tools)} 个工具: "
-                f"{[t['name'] for t in self._tools]}"
-            )
-            return True
-        except Exception as e:
-            logger.error(f"外部 MCP Server [{self.name}] 连接失败: {e}")
-            await self.disconnect()
-            return False
+            async with AsyncExitStack() as stack:
+                async with asyncio.timeout(15):
+                    if self.url:
+                        from mcp.client.streamable_http import streamablehttp_client
+                        read, write, _ = await stack.enter_async_context(
+                            streamablehttp_client(self.url, headers=self.headers or None))
+                    elif self.command:
+                        from mcp.client.stdio import stdio_client
+                        env = {**os.environ, **self.env} if self.env else None
+                        params = StdioServerParameters(command=self.command, args=self.args, env=env)
+                        read, write = await stack.enter_async_context(stdio_client(params))
+                    else:
+                        raise ValueError("missing_mcp_transport")
+                    self._session = await stack.enter_async_context(ClientSession(read, write))
+                    await self._session.initialize()
+                    tools = await self._session.list_tools()
+                    self._tools = [{"name": tool.name, "description": tool.description or "",
+                                    "inputSchema": tool.inputSchema} for tool in tools.tools]
+                self._connected = True
+                ready.set_result(True)
+                await shutdown.wait()
+        except Exception as exc:
+            logger.warning("外部 MCP [%s] 连接结束: %s", self.name, type(exc).__name__)
+        finally:
+            self._session = None
+            self._tools = []
+            self._connected = False
+            if not ready.done():
+                ready.set_result(False)
 
     @property
     def connected(self) -> bool:
@@ -567,16 +549,14 @@ class ExternalMCPServer:
             raise RuntimeError(f"工具 {name} 调用失败") from e
 
     async def disconnect(self):
-        """断开连接：关闭 AsyncExitStack，SDK 负责子进程/HTTP 会话的优雅回收"""
-        if self._stack is not None:
-            try:
-                await self._stack.aclose()
-            except Exception:
-                pass
-            self._stack = None
-        self._session = None
-        self._connected = False
-        logger.info(f"外部 MCP Server [{self.name}] 已断开")
+        """Signal the owning task to release its SDK resources."""
+        task = self._owner_task
+        if task is None or task.done():
+            return
+        self._shutdown.set()
+        if not (await asyncio.wait({task}, timeout=3))[0]:
+            task.cancel()
+            await asyncio.wait({task}, timeout=2)
 
 class MCPServerPool:
     """MCP Server 连接池 — 管理多个外部 Server"""
@@ -632,9 +612,12 @@ class MCPServerPool:
 
     async def disconnect_all(self):
         """断开所有外部 Server"""
-        for server in self._servers.values():
-            await server.disconnect()
+        await asyncio.gather(*(server.disconnect() for server in self._servers.values()))
         self._servers.clear()
+
+    @property
+    def all_connected(self) -> bool:
+        return all(server.connected for server in self._servers.values())
 
     def get_local_server(self) -> MCPToolServer:
         return self._local_server

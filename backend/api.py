@@ -20,7 +20,7 @@ import uuid
 import aiofiles
 import os
 import json
-from fastapi.responses import StreamingResponse
+import anyio
 from infra.schemas import (
     DocumentUploadResponse,
     DocumentDeleteResponse,
@@ -71,6 +71,7 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
 
 # 配置常量
 MAX_FILE_SIZE = 200 * 1024 * 1024  # 200mb
@@ -700,7 +701,7 @@ async def chat_orchestrate_stream(
                     yield f"data: {json.dumps({'type': 'intent', 'intent': data.get('intent', ''), 'confidence': data.get('confidence', 0.0)}, ensure_ascii=False)}\n\n"
 
                 elif event_type == "session":
-                    yield f"data: {json.dumps({'type': 'session', 'session_id': data.get('session_id', '')}, ensure_ascii=False)}\n\n"
+                    yield f"data: {json.dumps({'type': 'session', **data}, ensure_ascii=False)}\n\n"
 
                 elif event_type == "node_start":
                     yield f"data: {json.dumps({'type': 'node_start', 'node': data.get('node', '')}, ensure_ascii=False)}\n\n"
@@ -781,12 +782,14 @@ async def chat_orchestrate_stream(
         finally:
             if not task.done():
                 task.cancel()
+                with anyio.move_on_after(2, shield=True):
+                    await asyncio.wait({task})
 
+    from infra.session_events import ChatStreamingResponse, SessionEventJournal
     frames = event_generator()
     if user_id > 0:
-        from infra.session_events import SessionEventJournal
         frames = SessionEventJournal(user_id, tenant_id).record_stream(frames, query)
-    return StreamingResponse(
+    return ChatStreamingResponse(
         frames,
         media_type="text/event-stream; charset=utf-8",
     )
@@ -1867,10 +1870,17 @@ async def resume_session(
     if not snapshot:
         raise HTTPException(status_code=404, detail="会话不存在或已过期")
 
+    messages = list(snapshot.messages)
+    state = snapshot.state or {}
+    if state.get("run_status") in {"running", "interrupted"} and state.get("active_run_id"):
+        from infra.session_events import SessionEventJournal
+        partial = await SessionEventJournal(user_id, tenant_id).partial_answer(session_id, state["active_run_id"])
+        if partial:
+            messages.append({"role": "assistant", "content": partial, "interrupted": True})
     return {
         "success": True,
         "session_id": snapshot.session_id,
-        "messages": snapshot.messages,
+        "messages": messages,
         "summary": snapshot.summary,
     }
 
@@ -1987,6 +1997,11 @@ def get_mcp_pool():
     if _mcp_pool is None:
         _mcp_pool = create_mcp_pool_from_env()
     return _mcp_pool
+
+
+async def close_mcp_connections():
+    pools = [_mcp_pool, _orchestrator._external_pool if _orchestrator else None]
+    await asyncio.gather(*(pool.disconnect_all() for pool in pools if pool is not None))
 
 
 @router.get("/mcp/servers")

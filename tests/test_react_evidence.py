@@ -79,8 +79,14 @@ class EvidenceTests(unittest.IsolatedAsyncioTestCase):
             await agent.run("q", [self.tool()], executor, save_progress=save)
         self.assertEqual(saved["tool_calls"][0]["status"], "started")
         with self.assertRaises(ToolExecutionUncertain):
-            await self.agent().run("q", [self.tool()], executor,
+            await self.agent().run("q", [self.tool("unknown")], executor,
                                   load_progress=AsyncMock(return_value=saved))
+        retry = AsyncMock(return_value="current data")
+        result = await self.agent({"action": "tool", "tool": "query", "args": {}},
+                                  {"action": "final", "answer": "done"}).run(
+            "q", [self.tool()], retry, load_progress=AsyncMock(return_value=saved))
+        retry.assert_awaited_once_with("query", {})
+        self.assertEqual([item["status"] for item in result["tool_calls"]], ["interrupted", "success"])
         self.assertEqual(executor.await_count, 1)
 
     async def test_persistence_failure_prevents_tool_execution(self):

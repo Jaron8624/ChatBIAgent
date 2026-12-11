@@ -3,6 +3,7 @@ import asyncio
 import sys
 import tempfile
 import unittest
+from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -37,6 +38,33 @@ class NamespaceTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ExternalToolTests(unittest.IsolatedAsyncioTestCase):
+    async def test_transport_enter_and_exit_have_one_owner_across_requests(self):
+        owners = []
+
+        @asynccontextmanager
+        async def transport(*args, **kwargs):
+            owners.append(asyncio.current_task())
+            try:
+                yield None, None, None
+            finally:
+                owners.append(asyncio.current_task())
+
+        @asynccontextmanager
+        async def sdk(*args):
+            yield SimpleNamespace(initialize=AsyncMock(),
+                                  list_tools=AsyncMock(return_value=SimpleNamespace(tools=[])))
+
+        server = ExternalMCPServer("synthetic", url="http://example.invalid")
+        modules = {"mcp": SimpleNamespace(ClientSession=sdk, StdioServerParameters=object),
+                   "mcp.client.streamable_http": SimpleNamespace(streamablehttp_client=transport)}
+        with patch.dict(sys.modules, modules):
+            self.assertTrue(await asyncio.create_task(server.connect()))
+            self.assertTrue(server.connected)
+            await asyncio.create_task(server.disconnect())
+        self.assertEqual(len(owners), 2)
+        self.assertIs(owners[0], owners[1])
+        self.assertFalse(server.connected)
+
     async def test_disconnected_is_failure_not_success_text(self):
         with self.assertRaises(RuntimeError):
             await ExternalMCPServer("synthetic").call_tool("t", {})

@@ -4,10 +4,20 @@ import logging
 from uuid import uuid4
 
 import anyio
+from starlette.responses import StreamingResponse
 
 from infra.graph_checkpointer import checkpoint_thread_id, get_graph_checkpointer_manager
 
 logger = logging.getLogger(__name__)
+
+
+class ChatStreamingResponse(StreamingResponse):
+    async def stream_response(self, send):
+        try:
+            await super().stream_response(send)
+        finally:
+            with anyio.move_on_after(4, shield=True):
+                await self.body_iterator.aclose()
 
 
 SCHEMA = """
@@ -21,6 +31,8 @@ CREATE TABLE IF NOT EXISTS nexusmind_session_events (
 );
 CREATE INDEX IF NOT EXISTS idx_nexusmind_session_events_cursor
     ON nexusmind_session_events(owner_thread, event_id);
+CREATE INDEX IF NOT EXISTS idx_nexusmind_session_events_turn
+    ON nexusmind_session_events(owner_thread, turn_id, event_id);
 """
 
 
@@ -68,6 +80,23 @@ class SessionEventJournal:
         return {"version": 1, "events": events, "has_more": len(rows) > limit,
                 "after": events[-1]["id"] if events else after}
 
+    async def partial_answer(self, session_id: str, run_id: str) -> str:
+        saver = self.manager.require_saver()
+        owner_thread = checkpoint_thread_id(session_id, self.user_id, self.tenant_id)
+        async with self.manager.pool.connection() as conn:
+            rows = await (await conn.execute("""
+                SELECT event.content_type, event.content FROM nexusmind_session_events event
+                JOIN nexusmind_session_registry owner ON owner.session_id=%s
+                    AND owner.user_id=%s AND owner.tenant_id=%s AND owner.status='active'
+                WHERE event.owner_thread=%s AND event.turn_id=%s ORDER BY event.event_id
+            """, (session_id, self.user_id, self.tenant_id, owner_thread, run_id))).fetchall()
+        chunks = []
+        for row in rows:
+            event = saver.serde.loads_typed((row["content_type"], bytes(row["content"])))
+            if event.get("type") == "answer":
+                chunks.append(event.get("content", ""))
+        return "".join(chunks)
+
     async def record_stream(self, frames, query: str):
         """Use the server-issued session ID and commit frames before yielding."""
         session_id = None
@@ -78,6 +107,7 @@ class SessionEventJournal:
                 event = json.loads(frame.removeprefix("data: "))
                 if event.get("type") == "session" and not session_id:
                     sid = event.get("session_id")
+                    turn_id = event.get("run_id") or turn_id
                     if sid and await self.append(sid, turn_id, {"type": "user", "content": query}) is not None:
                         session_id = sid
                 if session_id:

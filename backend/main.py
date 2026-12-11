@@ -127,7 +127,7 @@ async def lifespan(app: FastAPI):
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
-        closers = [close_graph_checkpointer()]
+        closers = [close_graph_checkpointer(), api.close_mcp_connections()]
         if milvus_initialized:
             closers.append(app.state.milvus_client.close())
         if postgresql_initialized:

@@ -143,8 +143,19 @@ class ReActAgent:
             raise ToolExecutionUncertain("工具检查点与当前问题不一致，拒绝重放")
         trace = copy.deepcopy((progress or {}).get("trace", []))
         tool_calls_log = copy.deepcopy((progress or {}).get("tool_calls", []))
-        if any(item.get("status") in {"started", "uncertain"} for item in tool_calls_log):
-            raise ToolExecutionUncertain("存在没有确认结果的工具调用，需先核对执行结果，不能自动重放")
+        available_tools = {tool.name: tool for tool in tools}
+        interrupted_reads = []
+        for item in tool_calls_log:
+            if item.get("status") not in {"started", "uncertain"}:
+                continue
+            tool = available_tools.get(item.get("tool"))
+            if (item["status"] != "started" or item.get("side_effect") != "read_only"
+                    or getattr(tool, "side_effect", None) != "read_only"):
+                raise ToolExecutionUncertain("存在没有确认结果的工具调用，需先核对执行结果，不能自动重放")
+            interrupted_reads.append(item)
+        for item in interrupted_reads:
+            item.update(status="interrupted", ok=False, outcome="interrupted",
+                        error="上次只读查询中断，未确认结果。若仍需此数据，可重新查询。")
         called_tools = {
             item["signature"] for item in tool_calls_log if item.get("ok")
         }
@@ -211,7 +222,8 @@ class ReActAgent:
             stagnant = progress["stagnant"]
             last_unproductive_tool = progress.get("last_unproductive_tool")
         i = max(0, next_iteration - 1)
-        available_tools = {tool.name: tool for tool in tools}
+        if interrupted_reads:
+            await persist()
 
         def prepare_call(call):
             if not isinstance(call, dict):

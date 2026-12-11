@@ -67,6 +67,7 @@ export interface StreamEvent {
   spans?: Record<string, unknown>[]
   model_used?: string
   session_id?: string
+  durable?: boolean
   option?: Record<string, unknown>
   tool_name?: string
   status?: string

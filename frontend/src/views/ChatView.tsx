@@ -31,6 +31,7 @@ interface ChatMsg {
   ragResult?: string
   feedback?: 'up' | 'down'
   streaming?: boolean
+  interrupted?: boolean
   traceSpans?: TraceSpan[]
   progressNodes?: { node: string; status: 'start' | 'complete' | 'error'; latencyMs?: number }[]
   chartOption?: Record<string, unknown>
@@ -38,7 +39,7 @@ interface ChatMsg {
 
 interface SessionResumePayload {
   session_id: string
-  messages: { role: string; content: string }[]
+  messages: { role: string; content: string; interrupted?: boolean }[]
 }
 
 const HELP_CARDS = [
@@ -256,6 +257,7 @@ function MessageBubble({ msg, onFeedback, onInspect }: {
         <div className="message-content" aria-busy={msg.streaming || undefined}>
           {isUser ? <p>{msg.content}</p> : <Markdown remarkPlugins={[remarkGfm]} disallowedElements={['img']}>{msg.chartOption ? msg.content.replace(/\x60{3}chart\s*[\s\S]*?(?:\x60{3}|$)/gi, '').trim() : msg.content}</Markdown>}
           {msg.streaming && !msg.content && <span role="status">正在处理问题…</span>}
+          {msg.interrupted && <small role="status">这轮尚未完成，以上是已保存的回答片段。</small>}
         </div>
 
         {msg.reactMeta && <ReactTrace meta={msg.reactMeta} />}
@@ -291,7 +293,7 @@ export default function ChatView({
   const [messages, setMessages] = useState<ChatMsg[]>(() =>
     (initialSession?.messages || [])
       .filter((message) => message.role === 'user' || message.role === 'assistant')
-      .map((message) => ({ role: message.role as ChatMsg['role'], content: message.content })),
+      .map(({ role, content, interrupted }) => ({ role: role as ChatMsg['role'], content, interrupted })),
   )
   const [input, setInput] = useState('')
   const [busy, setBusy] = useState(false)
@@ -354,7 +356,7 @@ export default function ChatView({
         setMessages(
           session.messages
             .filter((message) => message.role === 'user' || message.role === 'assistant')
-            .map((message) => ({ role: message.role as ChatMsg['role'], content: message.content })),
+            .map(({ role, content, interrupted }) => ({ role: role as ChatMsg['role'], content, interrupted })),
         )
       })
       .catch(() => {
@@ -404,6 +406,10 @@ export default function ChatView({
           messages: history,
         },
         (evt: StreamEvent) => {
+          if (evt.type === 'session' && evt.session_id && evt.durable) {
+            setSessionId(evt.session_id)
+            localStorage.setItem('nexusmind.activeSessionId', evt.session_id)
+          }
           if (evt.type === 'intent') {
             intent = evt.intent || ''
             confidence = evt.confidence || 0
@@ -504,7 +510,7 @@ export default function ChatView({
 
     abortRef.current = null
     setBusy(false)
-    if (finished && !reportedError && !abortController.signal.aborted) onRunFinished?.()
+    if ((finished && !reportedError) || abortController.signal.aborted) onRunFinished?.()
   }
 
   const [feedbackError, setFeedbackError] = useState('')

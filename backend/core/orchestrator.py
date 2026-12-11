@@ -363,6 +363,7 @@ class Orchestrator:
         # 外部 MCP Server 连接池（懒加载：首次进入 MCP 节点时连接）
         self._external_pool = None
         self._external_pool_loaded = False
+        self._external_retry_at = 0.0
         self._mcp_pool_lock = asyncio.Lock()
 
         # Skills 与 Session 集成
@@ -836,11 +837,13 @@ class Orchestrator:
         以 "server:tool" 命名空间注册到本地 MCPToolServer，
         之后由 MCPToolRouter 统一路由（内部工具与外部工具无差别）。
         """
-        if self._external_pool_loaded:
+        if self._external_pool_loaded and (self._external_pool is None or self._external_pool.all_connected):
             return
         # 加锁防止并发请求重复初始化外部 MCP 连接池
         async with self._mcp_pool_lock:
-            if self._external_pool_loaded:
+            if self._external_pool_loaded and (self._external_pool is None or self._external_pool.all_connected):
+                return
+            if time.monotonic() < self._external_retry_at:
                 return
             self._external_pool_loaded = True
             import os
@@ -848,11 +851,13 @@ class Orchestrator:
                 return
             try:
                 from tools.mcp_protocol import create_mcp_pool_from_env
-                pool = create_mcp_pool_from_env()
+                pool = self._external_pool or create_mcp_pool_from_env()
                 if pool.server_count == 0:
                     return
-                await pool.connect_all()
                 self._external_pool = pool
+                await pool.connect_all()
+                if not pool.all_connected:
+                    self._external_retry_at = time.monotonic() + 5
                 # 把外部工具注册进本地 MCP Server（handler 已绑定外部 server）
                 for name, tool in pool.get_local_server()._tools.items():
                     if name not in self.mcp_server._tools:
@@ -863,6 +868,7 @@ class Orchestrator:
                 )
             except Exception as e:
                 self._external_pool_loaded = False  # 失败后允许重试
+                self._external_retry_at = time.monotonic() + 5
                 logger.error(f"外部 MCP Server 接入失败（降级为仅内部工具）: {e}")
 
     async def _react_node(self, state: AgentState, config: RunnableConfig = None) -> Dict[str, Any]:
@@ -2072,7 +2078,9 @@ class Orchestrator:
             from core.context_store import context_identity
             from infra.llm_usage import attach_current_usage
             if on_event:
-                await self._emit(resumed_sid, "session", {"session_id": resumed_sid})
+                await self._emit(resumed_sid, "session", {
+                    "session_id": resumed_sid, "run_id": run_id, "durable": user_id > 0,
+                })
             with context_identity(user_id, tenant_id, resumed_sid), retrieval_scope(ToolContext(
                     user_id, tenant_id, resumed_sid, knowledge_base_id or "默认知识库")):
                 if graph_config is None:
