@@ -57,6 +57,17 @@ class FailingModel:
 
 
 class AgentProcessEvidenceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_sql_row_contract_accepts_guarded_tool_without_pinning_alias(self):
+        case = EvalCase(case_id="guarded", input={}, expected={"tool_result_rows": [{
+            "name": "count", "tool": ["execute_sql", "execute_sql_guarded"], "rows": [[0]],
+        }]})
+        execution = ExecutionResult(output={"tool_events": [{
+            "tool_name": "execute_sql_guarded", "status": "success",
+            "result": '{"ok":true,"columns":["my_alias"],"rows":[[0]]}',
+        }]})
+        scores = await AgentProcessEvaluator().evaluate(case, execution)
+        self.assertTrue(next(score.passed for score in scores if score.name == "tool_result_rows_count"))
+
     async def test_sorted_output_and_execution_evidence_are_graded_independently(self):
         pairs = [["delivered", 13430], ["canceled", 730], ["shipped", 451]]
         case = EvalCase(case_id="rank", input={}, expected={"answer_ordered_rows": pairs,

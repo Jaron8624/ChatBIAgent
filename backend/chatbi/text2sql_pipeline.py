@@ -19,6 +19,33 @@ from chatbi.semantic_layer import (
 from chatbi.schema_retrieval import SchemaRetriever
 
 
+def compile_catalog_year_count(query, catalog):
+    """Compile an unambiguous calendar-year count from registered metadata."""
+    definition = catalog.get("calendar_year_count")
+    if not definition:
+        return None
+    # Only a complete scalar request may use this template. Questions with
+    # grouping, extra filters or an alternate date field stay in the SQL loop.
+    plain = re.sub(r"^数据库\s+[^。]+。\s*", "", query).strip().rstrip("。？！?")
+    field = re.escape(definition["request_field"])
+    entity = re.escape(definition["entity"])
+    match = re.fullmatch(
+        rf"(?:请)?(?:查询|统计|计算)?\s*{field}\s*(?:在|为)?\s*(\d{{4}})\s*(?:自然年|年)"
+        rf"\s*(?:内)?\s*(?:的)?{entity}\s*(?:一共|共|有)?(?:有)?(?:多少(?:张|笔|条)?|总数|数量)",
+        plain,
+    )
+    if not match or not 1900 <= int(match[1]) < 9999:
+        return None
+    year = int(match[1])
+    def identifier(name):
+        return '"' + name.replace('"', '""') + '"'
+    table, date = identifier(definition["table"]), identifier(definition["date_column"])
+    return {"compiled": True, "catalog_count_year": year,
+            "ir": {"metrics": ["order_count"], "reasons": []},
+            "sql": f"SELECT COUNT(*) AS order_count FROM {table} "
+                   f"WHERE {date} >= '{year}-01-01' AND {date} < '{year+1}-01-01'"}
+
+
 @dataclass
 class SchemaLinkingIR:
     query: str

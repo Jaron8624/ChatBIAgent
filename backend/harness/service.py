@@ -23,6 +23,10 @@ class HarnessService:
         self.release_controller = ReleaseController(self.store)
         self.default_dataset_version_id = self._seed_default_dataset()
         self.business_dataset_version_id = self._seed_default_dataset("business_e2e_dataset.json")
+        from chatbi.schema_retrieval import query_catalog
+        self.northwind_dataset_version_id = (
+            self._seed_default_dataset("northwind_dataset.json") if query_catalog("Northwind") else None
+        )
 
     def _seed_default_dataset(self, filename="default_dataset.json") -> str:
         path = Path(__file__).with_name(filename)

@@ -126,6 +126,7 @@ class ReActAgent:
         metric_context: str = "",
         tool_guidance: str = "",
         on_tool_event=None,
+        require_sql_result: bool = False,
     ) -> Dict[str, Any]:
         """
         执行 ReAct 循环
@@ -269,12 +270,17 @@ class ReActAgent:
                 budget = get_synthesis_input_budget() - ToolResultTruncator.estimate_tokens(instructions) - 32
                 return fit_prompt_context(prompt, context, budget=budget)
 
+        from core.execution_policy import successful_sql
         for i in range(next_iteration, max_iterations + 1):
             if stagnant >= 2:
                 termination_reason = "no_progress"
                 break
             with span_scope("agent.turn", stage="react_loop", attributes={"iteration": i}):
-                user_prompt = bounded_prompt(system, f"（第 {i}/{max_iterations} 轮）请输出 JSON 决定下一步。")
+                requires_execution = require_sql_result and not any(map(successful_sql, tool_calls_log))
+                suffix = f"（第 {i}/{max_iterations} 轮）请输出 JSON 决定下一步。"
+                if requires_execution:
+                    suffix += "当前没有成功的 SQL 结果。取得所需表结构后请实际执行只读 SQL。"
+                user_prompt = bounded_prompt(system, suffix)
 
                 try:
                     resp = await self.model.ainvoke([
@@ -310,6 +316,10 @@ class ReActAgent:
 
                 # 最终答案分支
                 if decision.get("action") == "final":
+                    if requires_execution:
+                        next_iteration = i + 1
+                        await persist()
+                        continue
                     return {
                         "answer": decision.get("answer", ""),
                         "iterations": i,
@@ -378,6 +388,9 @@ class ReActAgent:
         if stagnant >= 2:
             termination_reason = "no_progress"
         logger.info("ReAct 停止调用工具并总结: %s", termination_reason)
+        if require_sql_result and not any(map(successful_sql, tool_calls_log)):
+            return {"answer": "", "iterations": i, "tool_calls": tool_calls_log, "trace": trace,
+                    "termination_reason": "sql_evidence_missing"}
         try:
             final_system = system + "\n本轮必须直接回答，不要再调用工具。"
             resp = await self.model.ainvoke([

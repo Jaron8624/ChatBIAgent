@@ -23,7 +23,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_EXAMPLE_PATH = PROJECT_ROOT / "docs" / "knowledge" / "sql_examples.json"
-REGISTRY_PATH = PROJECT_ROOT / "docs" / "knowledge" / "schema_registry.json"
+REGISTRY_PATH = Path(os.environ["CHATBI_SCHEMA_REGISTRY"]) if os.getenv("CHATBI_SCHEMA_REGISTRY") else (
+    PROJECT_ROOT / "docs" / "knowledge" / "schema_registry.json")
 
 
 @dataclass
@@ -107,6 +108,15 @@ def _load_registry() -> Tuple[Dict[str, Dict[str, Any]], Dict[str, Dict[str, Any
 
 
 DOMAINS, TABLES = _load_registry()
+
+
+def query_catalog(query):
+    """Resolve an explicitly named catalog to its governed query guidance."""
+    for domain in DOMAINS.values():
+        for name in domain.get("catalog_names", []):
+            if re.search(rf"(?<![\w]){re.escape(name)}(?![\w])", query, re.I):
+                return domain
+    return None
 
 
 # ==================== 单级检索索引（BM25 + 稀疏向量 + RRF） ====================
@@ -258,8 +268,9 @@ class SchemaRetriever:
         # ---- Level 1: 数据域（BM25+向量+RRF；无命中时兜底双默认域） ----
         domain_rank = self._domain_index.rank(query)
         if not domain_rank:
-            domain_rank = [(self._domain_names.index("olist_order"), 0.001),
-                           (self._domain_names.index("chinook_sales"), 0.001)]
+            legacy = [self._domain_names.index(name) for name in ("olist_order", "chinook_sales")
+                      if name in self._domain_names]
+            domain_rank = [(index, 0.001) for index in (legacy or range(len(self._domain_names)))]
         chosen_domains = [(i,s) for i,s in domain_rank if allowed is None or
                           allowed.intersection(DOMAINS[self._domain_names[i]]['tables'])][:top_domains]
 
@@ -274,6 +285,16 @@ class SchemaRetriever:
         # ---- Level 2: 表（域内候选 + 全局直命中表，避免域漏判导致丢表） ----
         global_table_rank = self._table_index.rank(self._table_query(query))
         global_score = {self._table_names[i]: s for i, s in global_table_rank}
+        # Physical identifiers often have no token overlap with a business
+        # question. Apply catalog-authored terminology before the top-k cut.
+        normalized = query.casefold()
+        for table, definition in TABLES.items():
+            hints = {alias.casefold() for alias in definition.get("query_hints", []) if alias}
+            matched = [alias for alias in hints
+                       if (re.search(rf"(?<![\w]){re.escape(alias)}(?![\w])", normalized)
+                           if alias.isascii() else alias in normalized)]
+            if matched:
+                global_score[table] = global_score.get(table, 0.0) + 0.04 * len(matched)
         candidate_set = list(dict.fromkeys(candidate_tables)) + [
             t for t in self._table_names if t in global_score and t not in candidate_tables]
 

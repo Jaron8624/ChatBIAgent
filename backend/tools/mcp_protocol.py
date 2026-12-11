@@ -433,6 +433,7 @@ class MCPToolRouter:
                     "duration_ms": round((time.perf_counter() - call_started) * 1000, 3),
                     "result_summary": str(result)[:240],
                     "side_effect": tool.side_effect,
+                    **({"result": result} if tool.name in {"execute_sql", "execute_sql_guarded"} else {}),
                 })
                 logger.info(f"MCP 工具执行成功: {tool.name}")
             except Exception as e:

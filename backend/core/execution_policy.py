@@ -50,8 +50,12 @@ def review_before_publish(query):
         r'退款|支付|转账|删除|个人信息|隐私|执行操作|修改订单', str(query or '')))
 
 
+SQL_RESULT_TOOLS = frozenset({"execute_sql", "execute_sql_guarded"})
+
+
 def successful_sql(event):
-    if event.get("tool_name") != "execute_sql" or event.get("status") != "success":
+    name = event.get("tool_name") or event.get("tool")
+    if name not in SQL_RESULT_TOOLS or event.get("status") != "success":
         return None
     value = event.get("result")
     if isinstance(value, str):
@@ -60,8 +64,11 @@ def successful_sql(event):
         except ValueError:
             return None
     if (isinstance(value, dict) and not value.get("error") and value.get("ok") is not False
+            and (name != "execute_sql_guarded" or value.get("ok") is True)
             and isinstance(value.get("columns"), list) and value["columns"]
-            and isinstance(value.get("rows"), list)):
+            and isinstance(value.get("rows"), list)
+            and all(isinstance(row, (list, tuple)) and len(row) == len(value["columns"])
+                    for row in value["rows"])):
         return value
     return None
 

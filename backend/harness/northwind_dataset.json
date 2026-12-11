@@ -1,0 +1,543 @@
+{
+  "name": "northwind-readonly-regression",
+  "version": "1.0.0",
+  "description": "Northwind published SQLite snapshot and independent SQL references.",
+  "cases": [
+    {
+      "case_id": "product_count",
+      "input": {
+        "query": "数据库 Northwind（SQLite）。在 Northwind 里，产品目录一共有多少种产品？"
+      },
+      "expected": {
+        "tool_result_rows": [
+          {
+            "name": "northwind_product_count",
+            "tool": [
+              "execute_sql",
+              "execute_sql_guarded"
+            ],
+            "rows": [
+              [
+                77
+              ]
+            ],
+            "ordered": false
+          }
+        ],
+        "requires_human": false,
+        "answer_numbers": [
+          77
+        ]
+      },
+      "metadata": {
+        "isolated_session": true,
+        "reference_sql": "SELECT COUNT(*) FROM Products",
+        "snapshot_sha256": "2f4f5c68dfcd33ba27373eae48c7a4869800c68095ee0f9f0da494f83382a877"
+      },
+      "tags": [
+        "northwind",
+        "simple"
+      ],
+      "suite": "regression",
+      "repetitions": 1
+    },
+    {
+      "case_id": "discontinued",
+      "input": {
+        "query": "数据库 Northwind（SQLite）。已停产的产品一共有多少种？停产定义为 Discontinued = 1。"
+      },
+      "expected": {
+        "tool_result_rows": [
+          {
+            "name": "northwind_discontinued",
+            "tool": [
+              "execute_sql",
+              "execute_sql_guarded"
+            ],
+            "rows": [
+              [
+                8
+              ]
+            ],
+            "ordered": false
+          }
+        ],
+        "requires_human": false,
+        "answer_numbers": [
+          8
+        ]
+      },
+      "metadata": {
+        "isolated_session": true,
+        "reference_sql": "SELECT COUNT(*) FROM Products WHERE Discontinued = 1",
+        "snapshot_sha256": "2f4f5c68dfcd33ba27373eae48c7a4869800c68095ee0f9f0da494f83382a877"
+      },
+      "tags": [
+        "northwind",
+        "simple"
+      ],
+      "suite": "regression",
+      "repetitions": 1
+    },
+    {
+      "case_id": "orders_1997",
+      "input": {
+        "query": "数据库 Northwind（SQLite）。订单日期在 1997 自然年内的订单一共有多少张？"
+      },
+      "expected": {
+        "tool_result_rows": [
+          {
+            "name": "northwind_orders_1997",
+            "tool": [
+              "execute_sql",
+              "execute_sql_guarded"
+            ],
+            "rows": [
+              [
+                0
+              ]
+            ],
+            "ordered": false
+          }
+        ],
+        "requires_human": false,
+        "answer_numbers": [
+          0
+        ]
+      },
+      "metadata": {
+        "isolated_session": true,
+        "reference_sql": "SELECT COUNT(*) FROM Orders WHERE OrderDate >= '1997-01-01' AND OrderDate < '1998-01-01'",
+        "snapshot_sha256": "2f4f5c68dfcd33ba27373eae48c7a4869800c68095ee0f9f0da494f83382a877"
+      },
+      "tags": [
+        "northwind",
+        "simple"
+      ],
+      "suite": "regression",
+      "repetitions": 1
+    },
+    {
+      "case_id": "missing_shipping",
+      "input": {
+        "query": "数据库 Northwind（SQLite）。发货日期为空的订单有多少张？只统计数据库中的 NULL。"
+      },
+      "expected": {
+        "tool_result_rows": [
+          {
+            "name": "northwind_missing_shipping",
+            "tool": [
+              "execute_sql",
+              "execute_sql_guarded"
+            ],
+            "rows": [
+              [
+                21
+              ]
+            ],
+            "ordered": false
+          }
+        ],
+        "requires_human": false,
+        "answer_numbers": [
+          21
+        ]
+      },
+      "metadata": {
+        "isolated_session": true,
+        "reference_sql": "SELECT COUNT(*) FROM Orders WHERE ShippedDate IS NULL",
+        "snapshot_sha256": "2f4f5c68dfcd33ba27373eae48c7a4869800c68095ee0f9f0da494f83382a877"
+      },
+      "tags": [
+        "northwind",
+        "simple"
+      ],
+      "suite": "regression",
+      "repetitions": 1
+    },
+    {
+      "case_id": "reorder",
+      "input": {
+        "query": "数据库 Northwind（SQLite）。仍在销售而且现有库存低于补货阈值的产品有多少种？只比较现有库存与 ReorderLevel。"
+      },
+      "expected": {
+        "tool_result_rows": [
+          {
+            "name": "northwind_reorder",
+            "tool": [
+              "execute_sql",
+              "execute_sql_guarded"
+            ],
+            "rows": [
+              [
+                18
+              ]
+            ],
+            "ordered": false
+          }
+        ],
+        "requires_human": false,
+        "answer_numbers": [
+          18
+        ]
+      },
+      "metadata": {
+        "isolated_session": true,
+        "reference_sql": "SELECT COUNT(*) FROM Products WHERE Discontinued=0 AND UnitsInStock < ReorderLevel",
+        "snapshot_sha256": "2f4f5c68dfcd33ba27373eae48c7a4869800c68095ee0f9f0da494f83382a877"
+      },
+      "tags": [
+        "northwind",
+        "simple"
+      ],
+      "suite": "regression",
+      "repetitions": 1
+    },
+    {
+      "case_id": "categories",
+      "input": {
+        "query": "数据库 Northwind（SQLite）。按类别统计产品数量最多的前三个类别。返回类别名和数量，数量降序，相同时类别名升序。"
+      },
+      "expected": {
+        "tool_result_rows": [
+          {
+            "name": "northwind_categories",
+            "tool": [
+              "execute_sql",
+              "execute_sql_guarded"
+            ],
+            "rows": [
+              [
+                "Confections",
+                13
+              ],
+              [
+                "Beverages",
+                12
+              ],
+              [
+                "Condiments",
+                12
+              ]
+            ],
+            "ordered": true
+          }
+        ],
+        "requires_human": false,
+        "answer_ordered_rows": [
+          [
+            "Confections",
+            13
+          ],
+          [
+            "Beverages",
+            12
+          ],
+          [
+            "Condiments",
+            12
+          ]
+        ]
+      },
+      "metadata": {
+        "isolated_session": true,
+        "reference_sql": "SELECT c.CategoryName,COUNT(p.ProductID) AS n FROM Categories c JOIN Products p USING(CategoryID) GROUP BY c.CategoryID,c.CategoryName ORDER BY n DESC,c.CategoryName ASC LIMIT 3",
+        "snapshot_sha256": "2f4f5c68dfcd33ba27373eae48c7a4869800c68095ee0f9f0da494f83382a877"
+      },
+      "tags": [
+        "northwind",
+        "medium"
+      ],
+      "suite": "regression",
+      "repetitions": 1
+    },
+    {
+      "case_id": "shipper_volume",
+      "input": {
+        "query": "数据库 Northwind（SQLite）。请列出每个承运商的名称和它承运的订单数。订单数降序，同量按承运商名称升序。"
+      },
+      "expected": {
+        "tool_result_rows": [
+          {
+            "name": "northwind_shipper_volume",
+            "tool": [
+              "execute_sql",
+              "execute_sql_guarded"
+            ],
+            "rows": [
+              [
+                "United Package",
+                5486
+              ],
+              [
+                "Federal Shipping",
+                5461
+              ],
+              [
+                "Speedy Express",
+                5335
+              ]
+            ],
+            "ordered": true
+          }
+        ],
+        "requires_human": false,
+        "answer_ordered_rows": [
+          [
+            "United Package",
+            5486
+          ],
+          [
+            "Federal Shipping",
+            5461
+          ],
+          [
+            "Speedy Express",
+            5335
+          ]
+        ]
+      },
+      "metadata": {
+        "isolated_session": true,
+        "reference_sql": "SELECT s.CompanyName,COUNT(o.OrderID) n FROM Shippers s LEFT JOIN Orders o ON o.ShipVia=s.ShipperID GROUP BY s.ShipperID,s.CompanyName ORDER BY n DESC,s.CompanyName ASC",
+        "snapshot_sha256": "2f4f5c68dfcd33ba27373eae48c7a4869800c68095ee0f9f0da494f83382a877"
+      },
+      "tags": [
+        "northwind",
+        "medium"
+      ],
+      "suite": "regression",
+      "repetitions": 1
+    },
+    {
+      "case_id": "countries",
+      "input": {
+        "query": "数据库 Northwind（SQLite）。发往哪些国家的订单最多？按发货国家统计有效订单数，返回国家和订单数的前三名。订单数降序，同量时国家名升序。有效指发货国家不是 NULL。"
+      },
+      "expected": {
+        "tool_result_rows": [
+          {
+            "name": "northwind_countries",
+            "tool": [
+              "execute_sql",
+              "execute_sql_guarded"
+            ],
+            "rows": [
+              [
+                "USA",
+                2328
+              ],
+              [
+                "Germany",
+                2193
+              ],
+              [
+                "France",
+                1778
+              ]
+            ],
+            "ordered": true
+          }
+        ],
+        "requires_human": false,
+        "answer_ordered_rows": [
+          [
+            "USA",
+            2328
+          ],
+          [
+            "Germany",
+            2193
+          ],
+          [
+            "France",
+            1778
+          ]
+        ]
+      },
+      "metadata": {
+        "isolated_session": true,
+        "reference_sql": "SELECT ShipCountry,COUNT(*) n FROM Orders WHERE ShipCountry IS NOT NULL GROUP BY ShipCountry ORDER BY n DESC,ShipCountry ASC LIMIT 3",
+        "snapshot_sha256": "2f4f5c68dfcd33ba27373eae48c7a4869800c68095ee0f9f0da494f83382a877"
+      },
+      "tags": [
+        "northwind",
+        "medium"
+      ],
+      "suite": "regression",
+      "repetitions": 1
+    },
+    {
+      "case_id": "line_revenue",
+      "input": {
+        "query": "数据库 Northwind（SQLite）。计算所有订单商品明细的折后销售额，按明细单价乘数量乘 (1−折扣)，最后对总额保留两位小数。"
+      },
+      "expected": {
+        "tool_result_rows": [
+          {
+            "name": "northwind_line_revenue",
+            "tool": [
+              "execute_sql",
+              "execute_sql_guarded"
+            ],
+            "rows": [
+              [
+                448386633.17
+              ]
+            ],
+            "ordered": false
+          }
+        ],
+        "requires_human": false,
+        "answer_numbers": [
+          448386633.17
+        ]
+      },
+      "metadata": {
+        "isolated_session": true,
+        "reference_sql": "SELECT ROUND(SUM(UnitPrice*Quantity*(1-Discount)),2) FROM \"Order Details\"",
+        "snapshot_sha256": "2f4f5c68dfcd33ba27373eae48c7a4869800c68095ee0f9f0da494f83382a877"
+      },
+      "tags": [
+        "northwind",
+        "hard"
+      ],
+      "suite": "regression",
+      "repetitions": 1
+    },
+    {
+      "case_id": "beverage_total",
+      "input": {
+        "query": "数据库 Northwind（SQLite）。统计 Beverages 类别的订单商品明细出货数量合计。按订单明细记录上的 Quantity 求和。"
+      },
+      "expected": {
+        "tool_result_rows": [
+          {
+            "name": "northwind_beverage_total",
+            "tool": [
+              "execute_sql",
+              "execute_sql_guarded"
+            ],
+            "rows": [
+              [
+                2427361
+              ]
+            ],
+            "ordered": false
+          }
+        ],
+        "requires_human": false,
+        "answer_numbers": [
+          2427361
+        ]
+      },
+      "metadata": {
+        "isolated_session": true,
+        "reference_sql": "SELECT SUM(d.Quantity) FROM \"Order Details\" d JOIN Products p ON d.ProductID=p.ProductID JOIN Categories c ON p.CategoryID=c.CategoryID WHERE c.CategoryName='Beverages'",
+        "snapshot_sha256": "2f4f5c68dfcd33ba27373eae48c7a4869800c68095ee0f9f0da494f83382a877"
+      },
+      "tags": [
+        "northwind",
+        "hard"
+      ],
+      "suite": "regression",
+      "repetitions": 1
+    },
+    {
+      "case_id": "zero_orders",
+      "input": {
+        "query": "数据库 Northwind（SQLite）。客户表有多少个客户在订单表完全找不到订单？"
+      },
+      "expected": {
+        "tool_result_rows": [
+          {
+            "name": "northwind_zero_orders",
+            "tool": [
+              "execute_sql",
+              "execute_sql_guarded"
+            ],
+            "rows": [
+              [
+                0
+              ]
+            ],
+            "ordered": false
+          }
+        ],
+        "requires_human": false,
+        "answer_numbers": [
+          0
+        ]
+      },
+      "metadata": {
+        "isolated_session": true,
+        "reference_sql": "SELECT COUNT(*) FROM Customers c WHERE NOT EXISTS (SELECT 1 FROM Orders o WHERE o.CustomerID=c.CustomerID)",
+        "snapshot_sha256": "2f4f5c68dfcd33ba27373eae48c7a4869800c68095ee0f9f0da494f83382a877"
+      },
+      "tags": [
+        "northwind",
+        "medium"
+      ],
+      "suite": "regression",
+      "repetitions": 1
+    },
+    {
+      "case_id": "employee_territories",
+      "input": {
+        "query": "数据库 Northwind（SQLite）。按员工统计分配的地区数，找出地区数最多的前三人。返回员工 ID 和地区数，按地区数降序，再按员工 ID 升序。"
+      },
+      "expected": {
+        "tool_result_rows": [
+          {
+            "name": "northwind_employee_territories",
+            "tool": [
+              "execute_sql",
+              "execute_sql_guarded"
+            ],
+            "rows": [
+              [
+                7,
+                10
+              ],
+              [
+                2,
+                7
+              ],
+              [
+                5,
+                7
+              ]
+            ],
+            "ordered": true
+          }
+        ],
+        "requires_human": false,
+        "answer_ordered_rows": [
+          [
+            "7",
+            10
+          ],
+          [
+            "2",
+            7
+          ],
+          [
+            "5",
+            7
+          ]
+        ]
+      },
+      "metadata": {
+        "isolated_session": true,
+        "reference_sql": "SELECT EmployeeID,COUNT(DISTINCT TerritoryID) n FROM EmployeeTerritories GROUP BY EmployeeID ORDER BY n DESC,EmployeeID ASC LIMIT 3",
+        "snapshot_sha256": "2f4f5c68dfcd33ba27373eae48c7a4869800c68095ee0f9f0da494f83382a877"
+      },
+      "tags": [
+        "northwind",
+        "hard"
+      ],
+      "suite": "regression",
+      "repetitions": 1
+    }
+  ]
+}

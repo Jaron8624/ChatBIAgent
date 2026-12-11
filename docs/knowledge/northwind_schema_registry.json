@@ -1,0 +1,301 @@
+{
+  "domains": {
+    "northwind": {
+      "aliases": [
+        "northwind",
+        "订单",
+        "产品",
+        "客户",
+        "员工",
+        "承运商",
+        "零售"
+      ],
+      "catalog_names": [
+        "Northwind"
+      ],
+      "tables": [
+        "Categories",
+        "CustomerCustomerDemo",
+        "CustomerDemographics",
+        "Customers",
+        "EmployeeTerritories",
+        "Employees",
+        "Order Details",
+        "Orders",
+        "Products",
+        "Regions",
+        "Shippers",
+        "Suppliers",
+        "Territories"
+      ],
+      "description": "Northwind SQLite 零售订单、目录与配送数据",
+      "sql_guidance": "只使用 Northwind SQLite 编目。Orders.OrderDate 是下单日期，ShipCountry 是发货目的地，Orders.ShipVia 关联 Shippers.ShipperID。订单商品行在带空格的表 \"Order Details\"。员工分配的服务地区指 EmployeeTerritories.TerritoryID，RegionID 是上级销售大区，仅在用户明确问大区时使用。结果为零时如实报告，不要用其他 Northwind 版本的印象覆盖结果。",
+      "calendar_year_count": {
+        "table": "Orders",
+        "date_column": "OrderDate",
+        "request_field": "订单日期",
+        "entity": "订单"
+      }
+    }
+  },
+  "tables": {
+    "Categories": {
+      "columns": [
+        "CategoryID",
+        "CategoryName",
+        "Description",
+        "Picture"
+      ],
+      "joins": [],
+      "query_hints": [
+        "类别",
+        "分类",
+        "品类",
+        "类目",
+        "category",
+        "beverages"
+      ]
+    },
+    "CustomerCustomerDemo": {
+      "columns": [
+        "CustomerID",
+        "CustomerTypeID"
+      ],
+      "joins": [
+        "\"CustomerCustomerDemo\".\"CustomerTypeID\" = \"CustomerDemographics\".\"CustomerTypeID\"",
+        "\"CustomerCustomerDemo\".\"CustomerID\" = \"Customers\".\"CustomerID\""
+      ],
+      "query_hints": []
+    },
+    "CustomerDemographics": {
+      "columns": [
+        "CustomerTypeID",
+        "CustomerDesc"
+      ],
+      "joins": [],
+      "query_hints": []
+    },
+    "Customers": {
+      "columns": [
+        "CustomerID",
+        "CompanyName",
+        "ContactName",
+        "ContactTitle",
+        "Address",
+        "City",
+        "Region",
+        "PostalCode",
+        "Country",
+        "Phone",
+        "Fax"
+      ],
+      "joins": [],
+      "query_hints": [
+        "客户",
+        "顾客",
+        "customer"
+      ]
+    },
+    "EmployeeTerritories": {
+      "columns": [
+        "EmployeeID",
+        "TerritoryID"
+      ],
+      "joins": [
+        "\"EmployeeTerritories\".\"TerritoryID\" = \"Territories\".\"TerritoryID\"",
+        "\"EmployeeTerritories\".\"EmployeeID\" = \"Employees\".\"EmployeeID\""
+      ],
+      "query_hints": [
+        "员工地区",
+        "员工",
+        "分配",
+        "管辖区域",
+        "服务辖区",
+        "territory assignment"
+      ]
+    },
+    "Employees": {
+      "columns": [
+        "EmployeeID",
+        "LastName",
+        "FirstName",
+        "Title",
+        "TitleOfCourtesy",
+        "BirthDate",
+        "HireDate",
+        "Address",
+        "City",
+        "Region",
+        "PostalCode",
+        "Country",
+        "HomePhone",
+        "Extension",
+        "Photo",
+        "Notes",
+        "ReportsTo",
+        "PhotoPath"
+      ],
+      "joins": [
+        "\"Employees\".\"ReportsTo\" = \"Employees\".\"EmployeeID\""
+      ],
+      "query_hints": [
+        "员工",
+        "人员",
+        "职员",
+        "employee"
+      ]
+    },
+    "Order Details": {
+      "columns": [
+        "OrderID",
+        "ProductID",
+        "UnitPrice",
+        "Quantity",
+        "Discount"
+      ],
+      "joins": [
+        "\"Order Details\".\"ProductID\" = \"Products\".\"ProductID\"",
+        "\"Order Details\".\"OrderID\" = \"Orders\".\"OrderID\""
+      ],
+      "query_hints": [
+        "商品明细",
+        "订单明细",
+        "明细",
+        "折扣",
+        "折后",
+        "单价",
+        "出货数量",
+        "quantity",
+        "discount",
+        "beverages"
+      ]
+    },
+    "Orders": {
+      "columns": [
+        "OrderID",
+        "CustomerID",
+        "EmployeeID",
+        "OrderDate",
+        "RequiredDate",
+        "ShippedDate",
+        "ShipVia",
+        "Freight",
+        "ShipName",
+        "ShipAddress",
+        "ShipCity",
+        "ShipRegion",
+        "ShipPostalCode",
+        "ShipCountry"
+      ],
+      "joins": [
+        "\"Orders\".\"ShipVia\" = \"Shippers\".\"ShipperID\"",
+        "\"Orders\".\"CustomerID\" = \"Customers\".\"CustomerID\"",
+        "\"Orders\".\"EmployeeID\" = \"Employees\".\"EmployeeID\""
+      ],
+      "query_hints": [
+        "订单",
+        "订单日期",
+        "下单",
+        "发货日期",
+        "发货国家",
+        "承运",
+        "订单量",
+        "orders"
+      ]
+    },
+    "Products": {
+      "columns": [
+        "ProductID",
+        "ProductName",
+        "SupplierID",
+        "CategoryID",
+        "QuantityPerUnit",
+        "UnitPrice",
+        "UnitsInStock",
+        "UnitsOnOrder",
+        "ReorderLevel",
+        "Discontinued"
+      ],
+      "joins": [
+        "\"Products\".\"SupplierID\" = \"Suppliers\".\"SupplierID\"",
+        "\"Products\".\"CategoryID\" = \"Categories\".\"CategoryID\""
+      ],
+      "query_hints": [
+        "产品",
+        "商品目录",
+        "停产",
+        "在售",
+        "库存",
+        "补货",
+        "类别",
+        "分类",
+        "品类",
+        "beverages",
+        "products"
+      ]
+    },
+    "Regions": {
+      "columns": [
+        "RegionID",
+        "RegionDescription"
+      ],
+      "joins": [],
+      "query_hints": [
+        "大区",
+        "regionid",
+        "销售大区"
+      ]
+    },
+    "Shippers": {
+      "columns": [
+        "ShipperID",
+        "CompanyName",
+        "Phone"
+      ],
+      "joins": [],
+      "query_hints": [
+        "承运商",
+        "承运",
+        "物流公司",
+        "shipper"
+      ]
+    },
+    "Suppliers": {
+      "columns": [
+        "SupplierID",
+        "CompanyName",
+        "ContactName",
+        "ContactTitle",
+        "Address",
+        "City",
+        "Region",
+        "PostalCode",
+        "Country",
+        "Phone",
+        "Fax",
+        "HomePage"
+      ],
+      "joins": [],
+      "query_hints": [
+        "供应商",
+        "厂商",
+        "supplier"
+      ]
+    },
+    "Territories": {
+      "columns": [
+        "TerritoryID",
+        "TerritoryDescription",
+        "RegionID"
+      ],
+      "joins": [
+        "\"Territories\".\"RegionID\" = \"Regions\".\"RegionID\""
+      ],
+      "query_hints": [
+        "辖区",
+        "服务地区",
+        "territoryid"
+      ]
+    }
+  }
+}

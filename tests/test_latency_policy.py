@@ -17,6 +17,16 @@ def fixture():
 
 
 class CountPolicy(unittest.TestCase):
+    def test_registered_calendar_count_does_not_ignore_extra_conditions(self):
+        from chatbi.text2sql_pipeline import compile_catalog_year_count
+        catalog = {"calendar_year_count": {"table": "Orders", "date_column": "OrderDate",
+                   "request_field": "订单日期", "entity": "订单"}}
+        query = "数据库 Northwind（SQLite）。统计订单日期在 2022 年内的订单有多少张"
+        result = compile_catalog_year_count(query, catalog)
+        self.assertIn(">= '2022-01-01'", result["sql"])
+        self.assertIn("< '2023-01-01'", result["sql"])
+        self.assertIsNone(compile_catalog_year_count(query + "，只看已发货", catalog))
+
     def test_business_counts_keep_scope_group_and_score(self):
         from chatbi.text2sql_pipeline import SemanticCompilerRouter
         router = SemanticCompilerRouter()
@@ -91,6 +101,34 @@ class Routing(unittest.TestCase):
 
 
 class Review(unittest.IsolatedAsyncioTestCase):
+    async def test_guarded_sql_success_reaches_answer_stage(self):
+        agent = Orchestrator.__new__(Orchestrator)
+        agent._emit = AsyncMock()
+        response = "实际查到 8 种停产产品。"
+        result = await agent._synthesize_node({
+            "query": "停产产品有多少种", "intent": "data_query",
+            "final_response": response, "react_result": {"iterations": 2},
+            "tool_events": [{"tool_name": "execute_sql_guarded", "status": "success",
+                             "result": '{"ok": true, "columns": ["n"], "rows": [[8]]}'}],
+        })
+        self.assertEqual(result["final_response"], response)
+
+    async def test_sql_loop_cannot_finalize_without_execution(self):
+        from core.react_agent import ReActAgent
+        from tools.mcp_protocol import ToolDefinition
+
+        model = SimpleNamespace(ainvoke=AsyncMock(side_effect=[
+            SimpleNamespace(content='{"action":"final","answer":"invented number"}'),
+            SimpleNamespace(content='{"action":"tool","tool":"execute_sql_guarded","args":{"sql":"SELECT 8"}}'),
+            SimpleNamespace(content='{"action":"final","answer":"verified 8"}'),
+        ]))
+        dispatch = AsyncMock(return_value='{"ok":true,"columns":["n"],"rows":[[8]]}')
+        tool = ToolDefinition(name="execute_sql_guarded", description="read-only SQL",
+                              input_schema={}, side_effect="read_only")
+        result = await ReActAgent(model=model).run("how many", [tool], dispatch, require_sql_result=True)
+        self.assertEqual(result["answer"], "verified 8")
+        dispatch.assert_awaited_once()
+
     async def test_no_sql_evidence_never_streams_the_model_draft(self):
         agent = Orchestrator.__new__(Orchestrator)
         agent._emit = AsyncMock()

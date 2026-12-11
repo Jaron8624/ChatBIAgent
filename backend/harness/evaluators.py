@@ -93,7 +93,8 @@ def _event_name(event: Dict[str, Any]) -> str:
 
 
 def _matches_result_rows(event: Dict[str, Any], expected: Dict[str, Any]) -> bool:
-    if _event_name(event) != expected["tool"] or event.get("status") != "success":
+    accepted = expected["tool"] if isinstance(expected["tool"], list) else [expected["tool"]]
+    if _event_name(event) not in accepted or event.get("status") != "success":
         return False
     result = event.get("result")
     if isinstance(result, str):
@@ -104,7 +105,7 @@ def _matches_result_rows(event: Dict[str, Any], expected: Dict[str, Any]) -> boo
     if not isinstance(result, dict) or result.get("error") or result.get("ok") is False:
         return False
     rows = result.get("rows")
-    if result.get("columns") != expected["columns"] or not isinstance(rows, list):
+    if not isinstance(rows, list) or ("columns" in expected and result.get("columns") != expected["columns"]):
         return False
     if result.get("row_count", len(rows)) != len(rows):
         return False
@@ -262,7 +263,7 @@ class AgentProcessEvaluator:
             scores.append(_bool_score(
                 f"tool_result_rows_{result_contract['name']}",
                 passed,
-                f"Expected {len(result_contract['rows'])} exact rows for {result_contract['columns']}",
+                f"Expected {len(result_contract['rows'])} exact rows for {result_contract.get('columns', 'the projected values')}",
                 self.version,
             ))
 

@@ -799,6 +799,15 @@ class Orchestrator:
             await self._emit(session_id, "intent", {"intent": "complex_task", "confidence": 1.0})
             await self._emit(session_id, "node_complete", {"node": "supervisor", "latency_ms": elapsed})
             return {"intent": "complex_task", "intent_confidence": 1.0}
+        from chatbi.schema_retrieval import query_catalog
+        catalog = query_catalog(effective)
+        if catalog and re.search(r"多少|总数|数量|统计|计算|求和|找出|最多|降序|列出", effective):
+            from chatbi.text2sql_pipeline import compile_catalog_year_count
+            compiled = compile_catalog_year_count(effective, catalog)
+            elapsed = (time.time() - start) * 1000
+            await self._emit(session_id, "intent", {"intent": "data_query", "confidence": 1.0})
+            await self._emit(session_id, "node_complete", {"node": "supervisor", "latency_ms": elapsed, "intent": "data_query"})
+            return {"intent": "data_query", "intent_confidence": 1.0, "compiled_plan": compiled}
         if enabled('ORCHESTRATOR_FAST_COUNT') and scalar_count_request(effective):
             from chatbi.text2sql_pipeline import SemanticCompilerRouter
             from infra.async_io import run_blocking
@@ -907,8 +916,12 @@ class Orchestrator:
             # 懒加载外部 MCP Server（修复：ReAct 节点之前漏了这步）
             task = describe_task(state.get("rewritten_query") or state["query"])
             knowledge_only = (state.get("intent") == "knowledge_rag" or "knowledge" in task.sources) and len(task.steps) == 1
+            from chatbi.schema_retrieval import SchemaRetriever, query_catalog
+            catalog = query_catalog(state["query"]) if not knowledge_only else None
+            data_fallback = state.get("compile_status") == "llm_fallback"
+            require_sql = not knowledge_only and bool(catalog or data_fallback)
             authenticated = bool(state.get("user_id", 0) > 0)
-            if not knowledge_only:
+            if not knowledge_only and not require_sql:
                 await self._load_external_mcp_pool()
 
             # 工具池：从 MCP Server 取全部已注册工具
@@ -926,10 +939,11 @@ class Orchestrator:
                 for t in tools_data
                 if (not knowledge_only or t["name"] in {"search_knowledge_base", "recall_context"})
                 and (authenticated or t["name"] != "search_knowledge_base")
+                and (not require_sql or t["name"] in {"get_table_schema", "retrieve_schema_context", "execute_sql_guarded"})
             ]
 
             previous = state.get("previous_tool_evidence") or []
-            if previous:
+            if previous and not require_sql:
                 tool_defs.append(ToolDefinition(name="read_previous_tool_result",
                     description="按 call_id 读取上一轮原始工具结果快照，用于核对上次结果，不代表最新数据",
                     input_schema={"type": "object", "properties": {"call_id": {"type": "string"}},
@@ -970,9 +984,8 @@ class Orchestrator:
 
             history = list(state.get("messages", []))
 
-            data_fallback = state.get("compile_status") == "llm_fallback"
             react_result = None
-            if not knowledge_only and enabled('ORCHESTRATOR_COMPILED_WORKERS'):
+            if not knowledge_only and not catalog and enabled('ORCHESTRATOR_COMPILED_WORKERS'):
                 from core.semantic_sequence import run_sequence
                 from chatbi.sql_guard import SQLGuardPipeline
                 react_result = await run_sequence(state['query'], SQLGuardPipeline(max_repair_rounds=0).run,
@@ -993,15 +1006,22 @@ class Orchestrator:
                     "args": item.get("args"), "queried_at": item.get("finished_at")}
                     for item in previous], ensure_ascii=False) if previous else "",
                 plan_steps=state.get("plan_steps") or list(task.steps),
-                metric_context=get_query_metric_context(state["query"]),
+                metric_context=(
+                    catalog.get("sql_guidance", "") + "\n" + SchemaRetriever().as_prompt(state["query"])
+                    if catalog else get_query_metric_context(state["query"])
+                ),
+                require_sql_result=require_sql,
                 **({"max_iterations": 4, "tool_guidance": (
                     "内部规定需要来源时自行调用知识库工具。证据不足时可换关键词复查。"
                     "只引用工具实际返回的内容。未查到证据时明确说明，禁止编造内部规则。"
                     if authenticated else "当前请求无权访问私有知识库。遇到内部资料问题，说明访问限制，不要猜测。"
                 )} if knowledge_only else {"tool_guidance":
-                    "若问题要求业务数值，先查 Schema，再调用 execute_sql 取得成功结果。"
-                    "只报本轮 SQL 结果支持的数字。每个独立子问题都要获取证据，缺失时明确说明。"}
-                    if data_fallback else {}),
+                    "根据已提供的表和字段编写只读 SQL，缺表或字段时再取 Schema。必须使用 execute_sql_guarded。"
+                    "答案只报实际结果，按题目给出的筛选、排序和精度解释口径。"
+                    "成功的计数结果为零时直接如实回答，无需另查全表验证。"
+                    "确需辅助查询时先完成核对，再执行直接回答用户问题的主查询。"
+                    "避免从单个结果推断业务策略。"}
+                    if require_sql else {}),
             )
             latency = (time.time() - start) * 1000
             self.monitor.record("react_loop", latency,
@@ -1091,16 +1111,12 @@ class Orchestrator:
                     if compiled.get('compile_status') == 'semantic_compiled':
                         return {"result": '\n'.join(compiled.get('mcp_results',[])),
                                 "tool_events": compiled.get('tool_events',[])}
-                results = await self.mcp_router.route_and_execute(
-                    query=q,
-                    conversation_history=[],
-                    top_k=3,
-                    user_id=user_id,
-                    tenant_id=state.get("tenant_id", "default"),
-                    read_only_only=bool(journal_id),
-                )
-                return {"result": "\n".join(results) if results else "[未查到数据]",
-                        "tool_events": self.mcp_router.last_tool_events}
+                fallback = await self._react_node({**state, "query": q, "rewritten_query": q,
+                    "compile_status": "llm_fallback", "plan_steps": [], "previous_tool_evidence": []})
+                events = fallback.get("tool_events") or []
+                evidence = [record for event in events if (record := successful_sql(event))]
+                return {"result": json.dumps(evidence, ensure_ascii=False) if evidence else "[未取得 SQL 查询结果]",
+                        "tool_events": events}
 
             async def schema_worker(_query: str) -> str:
                 return await self.mcp_router.client.call_tool("get_table_schema", {})
@@ -1273,6 +1289,10 @@ class Orchestrator:
                         answer = verified_count_answer(query, routed, guarded)
                     if not answer and explicit_count_metrics(query) == ir.get("metrics"):
                         answer = rendered_counts([json.loads(guarded.to_json())])
+                    if year := routed.get("catalog_count_year"):
+                        answer = rendered_counts([json.loads(guarded.to_json())])
+                        if answer:
+                            answer = f"{year} 自然年{answer}（按下单日期统计）"
                     if not answer and ir.get("metrics") == ["sales_revenue"]:
                         answer = rendered_category_revenue(query, guarded, ir.get("limit"))
                     return {"verified_answer":answer,"schema_linking": ir, "metric_plan": routed.get("metric_plan"), "compiled_sql": guarded.sql, "compile_status": "semantic_compiled", "mcp_results": [f"[语义层确定性查询]\n{guarded.to_json()}"], "tool_events": [{"tool_name": "execute_sql", "tool_type": "business", "arguments": {"sql": guarded.sql}, "status": "success", "duration_ms": latency, "result_summary": guarded.to_json(), "result":guarded.to_json(),"side_effect": "read_only"}]}
@@ -1667,6 +1687,9 @@ class Orchestrator:
             return 'plan'
         if intent == "knowledge_rag" or "knowledge" in task.sources:
             return "react"
+        from chatbi.schema_retrieval import query_catalog
+        if intent in {"data_query", "trend_analysis", "comparison", "report_request"} and query_catalog(state["query"]):
+            return "nl_compile" if state.get("compiled_plan") else "react"
         if len(task.steps)>1 and intent not in {'greeting','chitchat','safety_review'}:
             return 'react' if task.dependency=='sequential' else 'coordinate'
         if intent == 'complex_task':
