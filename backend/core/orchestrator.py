@@ -1772,9 +1772,12 @@ class Orchestrator:
                                      domain_id, project_id, session_id)
         knowledge_base_id = knowledge_base(ctx, knowledge_base_id)
         with business_context(ctx):
-            rules = await run_blocking(governance.active_rules, ctx)
-            from governance.retrieval import select_rules
-            selected = select_rules(query, rules)
+            selected = []
+            if not self._safety_policy(query):
+                from governance.retrieval import recall_rules
+                rules = await run_blocking(governance.active_rules, ctx)
+                selected = await traced_await(
+                    "evolution.rule_recall", recall_rules(query, rules), stage="context")
             ctx.signals.append({'kind':'selected_rules','rules':selected})
             callback_token = _stream_callback.set(on_event)
             try:

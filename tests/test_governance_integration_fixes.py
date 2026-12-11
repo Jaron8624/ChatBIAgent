@@ -31,12 +31,44 @@ from governance.context import (
     matching_request,
 )
 from governance.schema import records, events, rule_usage, migrate
-from governance.retrieval import select_rules
+from governance.retrieval import recall_rules, select_rules
 from governance.service import GovernanceService
 from harness.store import HarnessStore, gate_decisions
 from harness.models import CandidateSpec
 from infra.async_io import run_blocking, run_tool, run_maintenance
 from infra.access_control import Permission, require_permission
+
+
+class GovernedRecallTests(unittest.IsolatedAsyncioTestCase):
+    async def test_uses_only_the_confirmed_shortlisted_rule_and_hides_actions(self):
+        rules = [
+            {"trigger_pattern": "月末库存快照", "action_prompt": "private procedure"},
+            {"trigger_pattern": "退款口径", "action_prompt": "another procedure"},
+        ]
+        embeddings = SimpleNamespace(
+            aembed_query=AsyncMock(return_value=[1.0, 0.0]),
+            aembed_documents=AsyncMock(return_value=[[1.0, 0.0], [0.0, 1.0]]),
+        )
+        model = SimpleNamespace(ainvoke=AsyncMock())
+        with patch("rag.embedding_provider.get_embeddings", return_value=embeddings), \
+             patch("infra.llm_provider.create_chat_model", return_value=model):
+            for decision, expected in [('{"index": 0}', rules[:1]), ('{"index": 1}', []),
+                                       ('{"index": false}', []), ('{"index": null}', []),
+                                       ("not valid JSON", [])]:
+                model.ainvoke.return_value = SimpleNamespace(content=decision)
+                self.assertEqual(await recall_rules("每个月最后一天仓库剩下多少货", rules), expected)
+        for call in model.ainvoke.call_args_list:
+            body = json.loads(call.args[0][1]["content"])
+            self.assertEqual(body["candidates"], [{"index": 0, "trigger": "月末库存快照"}])
+
+    async def test_exact_and_empty_short_circuit_and_provider_failure_falls_back(self):
+        rules = [{"trigger_pattern": "月末库存快照", "action_prompt": "procedure"}]
+        with patch("rag.embedding_provider.get_embeddings", side_effect=OSError) as provider:
+            self.assertEqual(await recall_rules("月末库存快照", rules), rules)
+            self.assertEqual(await recall_rules("无可用规则", []), [])
+            provider.assert_not_called()
+            self.assertEqual(await recall_rules("每个月最后一天仓库剩下多少货", rules), [])
+            provider.assert_called_once()
 
 
 def routes(names, **extra):
