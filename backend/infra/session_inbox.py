@@ -87,17 +87,24 @@ class SessionInbox:
 
     async def transition(self, input_id, *, start):
         async with self.manager.pool.connection() as conn, conn.transaction():
-            await self._verify(conn, write=True)
-            if start:
-                head = await (await conn.execute(
-                    "SELECT input_id FROM nexusmind_session_inbox WHERE owner_thread=%s "
-                    "AND status='queued' ORDER BY position LIMIT 1", (self.thread,),
-                )).fetchone()
-                if head is None or str(head["input_id"]) != str(input_id):
-                    raise InboxConflict("input_is_not_queue_head")
-            result = await conn.execute(
-                "UPDATE nexusmind_session_inbox SET status=%s WHERE owner_thread=%s AND input_id=%s AND status='queued'",
-                ("started" if start else "canceled", self.thread, input_id),
-            )
-            if result.rowcount != 1:
-                raise InboxConflict("input_not_pending")
+            await self._transition(conn, input_id, start=start)
+
+    async def claim(self, conn, input_id):
+        """Claim inside the same transaction that publishes the active run."""
+        await self._transition(conn, input_id, start=True)
+
+    async def _transition(self, conn, input_id, *, start):
+        await self._verify(conn, write=True)
+        if start:
+            head = await (await conn.execute(
+                "SELECT input_id FROM nexusmind_session_inbox WHERE owner_thread=%s "
+                "AND status='queued' ORDER BY position LIMIT 1", (self.thread,),
+            )).fetchone()
+            if head is None or str(head["input_id"]) != str(input_id):
+                raise InboxConflict("input_is_not_queue_head")
+        result = await conn.execute(
+            "UPDATE nexusmind_session_inbox SET status=%s WHERE owner_thread=%s AND input_id=%s AND status='queued'",
+            ("started" if start else "canceled", self.thread, input_id),
+        )
+        if result.rowcount != 1:
+            raise InboxConflict("input_not_pending")

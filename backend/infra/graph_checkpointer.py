@@ -307,7 +307,7 @@ class GraphCheckpointerManager:
                     await conn.execute("DELETE FROM nexusmind_session_inbox WHERE owner_thread=%s", (thread_id,))
 
     async def save_session_snapshot(self, thread_id: str, snapshot: dict, *, is_deleted=None,
-                                    expected_run_id: str | None = None) -> bool:
+                                    expected_run_id: str | None = None, claim_inbox=None) -> bool:
         """Save canonical history and the execution pointer in a fixed namespace.
 
         The separate snapshot lock also serializes saves with deletion without
@@ -334,7 +334,17 @@ class GraphCheckpointerManager:
             checkpoint["channel_versions"] = {"session_snapshot": version}
             # Index before writing so interrupted writes remain discoverable for deletion.
             await self.touch_thread(thread_id)
-            await saver.aput(config, checkpoint, {"source": "update", "step": 0}, {"session_snapshot": version})
+            metadata = {"source": "update", "step": 0}
+            versions = {"session_snapshot": version}
+            if claim_inbox is None:
+                await saver.aput(config, checkpoint, metadata, versions)
+            else:
+                async with self.pool.connection() as conn, conn.transaction():
+                    await claim_inbox(conn)
+                    # Bind the same encrypted saver to this connection so the
+                    # inbox update and execution pointer commit together.
+                    transaction_saver = type(saver)(conn, serde=saver.serde)
+                    await transaction_saver.aput(config, checkpoint, metadata, versions)
             if is_deleted is not None and await is_deleted():
                 await saver.adelete_thread(thread_id)
                 return False

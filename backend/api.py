@@ -656,9 +656,14 @@ async def chat_orchestrate_stream(
                 ctx = current()
                 if not ctx or graph.values.get("business_domain") != ctx.domain:
                     raise RuntimeError("queued_session_domain_unverified")
-            await inbox.transition(input_id, start=True)
 
-        inbox_guard["start_guard"] = start_queued
+        async def claim_queued(conn=None):
+            if conn is None:
+                await inbox.transition(input_id, start=True)
+            else:
+                await inbox.claim(conn, input_id)
+
+        inbox_guard.update(start_guard=start_queued, claim_inbox=claim_queued)
 
     if not query:
         raise HTTPException(status_code=400, detail="query 不能为空")

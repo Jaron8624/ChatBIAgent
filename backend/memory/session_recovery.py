@@ -91,6 +91,7 @@ class SessionManager:
         tenant_id: str = "default",
         *,
         expected_run_id: Optional[str] = None,
+        claim_inbox=None,
     ) -> bool:
         """Persist canonical history once, with durable ownership and deletion checks."""
         if user_id <= 0:
@@ -120,6 +121,7 @@ class SessionManager:
                 checkpoint_thread_id(session_id, user_id, tenant_id), snapshot.to_dict(),
                 is_deleted=lambda: self.is_session_deleted(session_id, user_id, tenant_id),
                 expected_run_id=expected_run_id,
+                claim_inbox=claim_inbox,
             )
             if not saved:
                 return False
