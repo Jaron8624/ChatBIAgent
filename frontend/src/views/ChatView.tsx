@@ -304,6 +304,8 @@ export default function ChatView({
   const [input, setInput] = useState('')
   const [busy, setBusy] = useState(false)
   const [pendingInputs, setPendingInputs] = useState<QueuedInput[]>([])
+  const [wakeReady, setWakeReady] = useState<string | null>(null)
+  const [wakePaused, setWakePaused] = useState(false)
   const [inboxError, setInboxError] = useState('')
   const [submittingInput, setSubmittingInput] = useState(false)
   const submissionRef = useRef<QueuedInput | null>(null)
@@ -322,6 +324,7 @@ export default function ChatView({
   const inspectorTriggerRef = useRef<HTMLElement | null>(null)
   const didRestore = useRef(false)
   const abortRef = useRef<AbortController | null>(null)
+  const attemptedWake = useRef('')
 
   useEffect(() => {
     api
@@ -382,23 +385,47 @@ export default function ChatView({
   }, [initialSession, onInitialSessionLoaded, busy, sessionId])
 
   const inboxPath = `/session/${encodeURIComponent(sessionId)}/inbox`
+  const pauseKey = `nexusmind.inboxPaused.${sessionId}`
+  const pauseWake = () => {
+    if (!sessionId.startsWith('sess_')) return
+    localStorage.setItem(pauseKey, 'true')
+    setWakePaused(true)
+  }
+  const readInbox = async (signal?: AbortSignal) => {
+    const result = await api.get<{ pending: QueuedInput[]; can_wake: boolean }>(inboxPath, signal)
+    if (signal?.aborted) return
+    setPendingInputs(result.pending)
+    setWakeReady(result.can_wake ? sessionId : null)
+  }
   const refreshInbox = async () => {
     if (!sessionId.startsWith('sess_')) return
-    const result = await api.get<{ pending: QueuedInput[] }>(inboxPath)
-    setPendingInputs(result.pending)
+    await readInbox()
   }
   useEffect(() => {
     if (!sessionId.startsWith('sess_')) return
     const controller = new AbortController()
-    api.get<{ pending: QueuedInput[] }>(inboxPath, controller.signal)
-      .then(result => { if (!controller.signal.aborted) setPendingInputs(result.pending) })
-      .catch(() => {})
-    return () => controller.abort()
+    const refresh = () => {
+      if (document.visibilityState === 'visible') {
+        setWakePaused(localStorage.getItem(pauseKey) === 'true')
+        void readInbox(controller.signal).catch(() => {
+          if (!controller.signal.aborted) setWakeReady(null)
+        })
+      }
+    }
+    refresh()
+    const timer = !busy ? window.setInterval(refresh, 3000) : null
+    document.addEventListener('visibilitychange', refresh)
+    return () => {
+      controller.abort()
+      if (timer !== null) window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', refresh)
+    }
   }, [sessionId, inboxPath, busy])
 
-  const send = async (text?: string, item?: QueuedInput) => {
+  const send = async (text?: string, item?: QueuedInput, automatic = false) => {
     const query = (text ?? input).trim()
     if (!query) return
+    if (!busy && abortRef.current) return
     if (busy || (!item && pendingInputs.length > 0)) {
       if (!sessionId.startsWith('sess_') || queueSubmitting.current || item) return
       queueSubmitting.current = true
@@ -423,7 +450,8 @@ export default function ChatView({
       return
     }
     didRestore.current = true
-    setInput('')
+    if (!item) setInput('')
+    setWakeReady(null)
     setBusy(true)
     setAwayFromBottom(false)
 
@@ -439,6 +467,7 @@ export default function ChatView({
     let latency = 0
     let finished = false
     let reportedError = false
+    let accepted = false
     let traceSpans: TraceSpan[] = []
     let flushTimer: ReturnType<typeof setTimeout> | null = null
     const progressNodes: ChatMsg['progressNodes'] = []
@@ -457,6 +486,7 @@ export default function ChatView({
         },
         (evt: StreamEvent) => {
           if (evt.type === 'session' && evt.session_id && evt.durable) {
+            accepted = true
             setSessionId(evt.session_id)
             localStorage.setItem('nexusmind.activeSessionId', evt.session_id)
           }
@@ -543,7 +573,14 @@ export default function ChatView({
       flushTimer = null
     }
 
+    const aborted = abortController.signal.aborted
+    if (automatic && accepted && !aborted && (!finished || reportedError)) {
+      pauseWake()
+    }
     setMessages((prev) => {
+      if (automatic && !accepted && !aborted && (!finished || reportedError)) {
+        return prev.slice(0, -2)
+      }
       const copy = [...prev]
       copy[copy.length - 1] = {
         ...copy[copy.length - 1],
@@ -559,9 +596,21 @@ export default function ChatView({
     })
 
     abortRef.current = null
+    setWakeReady(null)
     setBusy(false)
     if ((finished && !reportedError) || abortController.signal.aborted) onRunFinished?.()
   }
+
+  useEffect(() => {
+    const head = pendingInputs[0]
+    if (busy || abortRef.current || submittingInput || !didRestore.current || !head ||
+        wakeReady !== sessionId || wakePaused || localStorage.getItem(pauseKey) === 'true' ||
+        document.visibilityState !== 'visible') return
+    const key = `${sessionId}:${head.id}`
+    if (attemptedWake.current === key) return
+    attemptedWake.current = key
+    void send(head.query, head, true)
+  }, [busy, pendingInputs, wakeReady, wakePaused, sessionId, submittingInput, pauseKey, send])
 
   const [feedbackError, setFeedbackError] = useState('')
   const feedback = async (idx: number, satisfied: boolean) => {
@@ -580,11 +629,17 @@ export default function ChatView({
       {!!pendingInputs.length && <ol aria-label="下一轮队列">
         {pendingInputs.map((entry, index) => <li key={entry.id}>
           <span>{entry.query}</span>{' '}
-          {index === 0 && <button type="button" disabled={busy} onClick={() => void send(entry.query, entry)}>运行下一条</button>}{' '}
+          {index === 0 && <button type="button" disabled={busy || wakeReady !== sessionId} onClick={() => {
+            localStorage.removeItem(pauseKey)
+            setWakePaused(false)
+            attemptedWake.current = `${sessionId}:${entry.id}`
+            void send(entry.query, entry)
+          }}>运行下一条</button>}{' '}
           <button type="button" onClick={() => void api.del(`${inboxPath}/${entry.id}`)
             .then(refreshInbox).catch((e: Error) => setInboxError(e.message))}>移除</button>
         </li>)}
       </ol>}
+      {!!pendingInputs.length && wakePaused && <small role="status">自动运行已暂停。继续时请选择运行下一条。</small>}
       {inboxError && <small role="alert">{inboxError}</small>}
       <textarea aria-label="输入问题" placeholder="输入你的分析问题…" rows={2}
         value={input} onChange={(event) => setInput(event.target.value)}
@@ -605,7 +660,10 @@ export default function ChatView({
         <span className="composer-model">{modelUsed || '数据分析'}</span>
         {busy && sessionId.startsWith('sess_') && <button className="btn small" type="submit" disabled={!input.trim() || submittingInput}>加入下一轮</button>}
         {busy
-          ? <button type="button" className="composer-send" title="停止" aria-label="停止" onClick={() => abortRef.current?.abort()}><Square size={15} fill="currentColor" /></button>
+          ? <button type="button" className="composer-send" title="停止" aria-label="停止" onClick={() => {
+            pauseWake()
+            abortRef.current?.abort()
+          }}><Square size={15} fill="currentColor" /></button>
           : <button type="submit" className="composer-send" title={pendingInputs.length ? '加入下一轮' : '发送'}
               aria-label={pendingInputs.length ? '加入下一轮' : '发送'} disabled={!input.trim() || submittingInput}><ArrowUp size={19} /></button>}
       </div>

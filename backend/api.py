@@ -1947,7 +1947,15 @@ async def _inbox_result(operation):
 async def list_session_inbox(session_id: str, user_info=Depends(require_permission(Permission.CHAT))):
     from infra.session_inbox import SessionInbox
     inbox = SessionInbox(session_id, user_info["user_id"], user_info["tenant_id"])
-    return {"pending": await _inbox_result(inbox.pending())}
+    pending = await _inbox_result(inbox.pending())
+    # Read-only hint. The start guard still checks the snapshot again under
+    # the execution lock and claims only the current queue head.
+    can_wake = False
+    if pending:
+        session = await (await get_session_manager()).resume_session(
+            session_id, user_info["user_id"], user_info["tenant_id"])
+        can_wake = session is not None and session.state.get("run_status") in {None, "completed"}
+    return {"pending": pending, "can_wake": can_wake}
 
 
 @router.post("/session/{session_id}/inbox")
