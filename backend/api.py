@@ -1980,6 +1980,34 @@ async def cancel_session_input(session_id: str, input_id: uuid.UUID,
     return {"success": True}
 
 
+class RunInstruction(BaseModel):
+    id: uuid.UUID
+    run_id: uuid.UUID
+    query: str = Field(min_length=1, max_length=400)
+
+
+@router.post("/session/{session_id}/instructions", status_code=202)
+async def submit_run_instruction(session_id: str, item: RunInstruction,
+                                 user_info=Depends(require_permission(Permission.CHAT))):
+    from infra.session_inbox import SessionInbox
+    query = item.query.strip()
+    if not query:
+        raise HTTPException(status_code=422, detail="追加指令不能为空")
+    inbox = SessionInbox(session_id, user_info["user_id"], user_info["tenant_id"])
+    return await _inbox_result(inbox.submit_instruction(item.run_id, item.id, query))
+
+
+@router.get("/session/{session_id}/instructions/{run_id}/{input_id}")
+async def get_run_instruction(session_id: str, run_id: uuid.UUID, input_id: uuid.UUID,
+                              user_info=Depends(require_permission(Permission.CHAT))):
+    from infra.session_inbox import SessionInbox
+    inbox = SessionInbox(session_id, user_info["user_id"], user_info["tenant_id"])
+    result = await _inbox_result(inbox.instruction_status(run_id, input_id))
+    if result is None:
+        raise HTTPException(status_code=404, detail="instruction_not_found")
+    return result
+
+
 @router.get("/session/{session_id}/execution")
 async def get_session_execution_status(
     session_id: str,

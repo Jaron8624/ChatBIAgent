@@ -129,6 +129,45 @@ class Review(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["answer"], "verified 8")
         dispatch.assert_awaited_once()
 
+    async def test_react_reads_steering_after_tool_evidence_is_persisted(self):
+        from core.react_agent import ReActAgent
+        from tools.mcp_protocol import ToolDefinition
+
+        snapshots = []
+        prompts = []
+        calls = []
+
+        async def save(progress):
+            snapshots.append(progress)
+
+        async def read_instructions(step):
+            calls.append(step)
+            if step == 1:
+                return []
+            self.assertEqual(snapshots[-1]["tool_calls"][0]["status"], "success")
+            return ["Only report the verified count."]
+
+        async def invoke(messages):
+            prompts.append(messages)
+            if len(prompts) == 1:
+                content = '{"action":"tool","tool":"execute_sql_guarded","args":{"sql":"SELECT 8"}}'
+            else:
+                content = '{"action":"final","answer":"verified 8"}'
+            return SimpleNamespace(content=content)
+
+        tool = ToolDefinition(name="execute_sql_guarded", description="read-only SQL",
+                              input_schema={}, side_effect="read_only")
+        dispatch = AsyncMock(return_value='{"ok":true,"columns":["n"],"rows":[[8]]}')
+        result = await ReActAgent(model=SimpleNamespace(ainvoke=invoke)).run(
+            "how many", [tool], dispatch, save_progress=save,
+            read_instructions=read_instructions, require_sql_result=True,
+        )
+        self.assertEqual(calls, [1, 2])
+        self.assertNotIn("Only report", prompts[0][-1][1])
+        self.assertEqual(prompts[1][-1][1].count("Only report the verified count."), 1)
+        self.assertIn('[[8]]', prompts[1][-1][1])
+        self.assertEqual(result["answer"], "verified 8")
+
     async def test_no_sql_evidence_never_streams_the_model_draft(self):
         agent = Orchestrator.__new__(Orchestrator)
         agent._emit = AsyncMock()

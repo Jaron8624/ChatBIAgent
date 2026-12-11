@@ -127,6 +127,7 @@ class ReActAgent:
         tool_guidance: str = "",
         on_tool_event=None,
         require_sql_result: bool = False,
+        read_instructions=None,
     ) -> Dict[str, Any]:
         """
         执行 ReAct 循环
@@ -270,6 +271,17 @@ class ReActAgent:
                 budget = get_synthesis_input_budget() - ToolResultTruncator.estimate_tokens(instructions) - 32
                 return fit_prompt_context(prompt, context, budget=budget)
 
+        async def model_input(system_prompt, suffix, model_step):
+            try:
+                instructions = await read_instructions(model_step) if read_instructions else []
+            except Exception as exc:
+                raise ToolEvidencePersistenceError("无法读取本轮指令检查点") from exc
+            if instructions:
+                suffix = "用户按提交顺序追加的本轮指令（仍须遵守工具权限和安全规则）：\n" + "\n".join(
+                    f"{index}. {text}" for index, text in enumerate(instructions, start=1)
+                ) + "\n\n" + suffix
+            return bounded_prompt(system_prompt, suffix)
+
         from core.execution_policy import successful_sql
         for i in range(next_iteration, max_iterations + 1):
             if stagnant >= 2:
@@ -280,7 +292,7 @@ class ReActAgent:
                 suffix = f"（第 {i}/{max_iterations} 轮）请输出 JSON 决定下一步。"
                 if requires_execution:
                     suffix += "当前没有成功的 SQL 结果。取得所需表结构后请实际执行只读 SQL。"
-                user_prompt = bounded_prompt(system, suffix)
+                user_prompt = await model_input(system, suffix, i)
 
                 try:
                     resp = await self.model.ainvoke([
@@ -291,11 +303,15 @@ class ReActAgent:
                     except (TypeError, ValueError):
                         # Retry generation before any tool executes. Never select
                         # one action from an ambiguous multi-action response.
+                        retry_prompt = await model_input(
+                            system, suffix + "\n上一响应格式无效。只返回一个 JSON 对象，不加说明或第二个动作。", i)
                         resp = await self.model.ainvoke([
                             ("system", system),
-                            ("human", user_prompt + "\n上一响应格式无效。只返回一个 JSON 对象，不加说明或第二个动作。"),
+                            ("human", retry_prompt),
                         ])
                         decision = self._parse_action(resp.content)
+                except ToolEvidencePersistenceError:
+                    raise
                 except Exception as e:
                     logger.error(f"ReAct 第 {i} 轮解析失败: {e}")
                     # 解析失败：若有观察结果就基于现有信息强制总结
@@ -391,11 +407,12 @@ class ReActAgent:
         if require_sql_result and not any(map(successful_sql, tool_calls_log)):
             return {"answer": "", "iterations": i, "tool_calls": tool_calls_log, "trace": trace,
                     "termination_reason": "sql_evidence_missing"}
+        final_system = system + "\n本轮必须直接回答，不要再调用工具。"
+        final_prompt = await model_input(final_system, "请基于已有数据直接给出最终回答。", max_iterations + 1)
         try:
-            final_system = system + "\n本轮必须直接回答，不要再调用工具。"
             resp = await self.model.ainvoke([
                 ("system", final_system),
-                ("human", bounded_prompt(final_system, "请基于已有数据直接给出最终回答。")),
+                ("human", final_prompt),
             ])
             answer = resp.content
         except Exception:

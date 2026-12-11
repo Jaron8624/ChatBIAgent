@@ -13,6 +13,16 @@ CREATE TABLE IF NOT EXISTS nexusmind_session_inbox (
 );
 CREATE INDEX IF NOT EXISTS idx_nexusmind_inbox_pending
     ON nexusmind_session_inbox(owner_thread, position) WHERE status = 'queued';
+CREATE TABLE IF NOT EXISTS nexusmind_run_instructions (
+    position BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    owner_thread TEXT NOT NULL,
+    run_id UUID NOT NULL,
+    input_id UUID NOT NULL,
+    content_type TEXT NOT NULL,
+    content BYTEA NOT NULL,
+    model_step INTEGER,
+    UNIQUE (owner_thread, run_id, input_id)
+);
 """
 
 
@@ -108,3 +118,77 @@ class SessionInbox:
         )
         if result.rowcount != 1:
             raise InboxConflict("input_not_pending")
+
+
+    async def submit_instruction(self, run_id, input_id, query):
+        from infra.graph_checkpointer import SESSION_CHECKPOINT_NS, checkpoint_run_thread_id
+
+        saver = self.manager.require_saver()
+        content_type, content = saver.serde.dumps_typed(query)
+        async with self.manager.pool.connection() as conn, conn.transaction():
+            await self._verify(conn, write=True)
+            existing = await (await conn.execute(
+                "SELECT content_type, content, model_step FROM nexusmind_run_instructions "
+                "WHERE owner_thread=%s AND run_id=%s AND input_id=%s",
+                (self.thread, run_id, input_id),
+            )).fetchone()
+            if existing:
+                if self._instruction_text(existing) != query:
+                    raise InboxConflict("input_id_conflict")
+                return {"id": str(input_id), "model_step": existing["model_step"]}
+            transaction_saver = type(saver)(conn, serde=saver.serde)
+            saved = await transaction_saver.aget_tuple({"configurable": {
+                "thread_id": self.thread, "checkpoint_ns": SESSION_CHECKPOINT_NS}})
+            state = (saved.checkpoint.get("channel_values", {}).get("session_snapshot", {}).get("state", {})
+                     if saved else {})
+            if (state.get("run_status") != "running" or state.get("active_run_id") != run_id.hex
+                    or state.get("active_thread_id") != checkpoint_run_thread_id(self.thread, run_id.hex)):
+                raise InboxConflict("run_not_accepting_instructions")
+            count = await (await conn.execute(
+                "SELECT count(*) AS n FROM nexusmind_run_instructions WHERE owner_thread=%s AND run_id=%s",
+                (self.thread, run_id),
+            )).fetchone()
+            if count["n"] >= 5:
+                raise InboxConflict("run_instruction_limit")
+            await conn.execute(
+                "INSERT INTO nexusmind_run_instructions (owner_thread,run_id,input_id,content_type,content) "
+                "VALUES (%s,%s,%s,%s,%s)", (self.thread, run_id, input_id, content_type, content),
+            )
+        return {"id": str(input_id), "model_step": None}
+
+    async def instruction_status(self, run_id, input_id):
+        async with self.manager.pool.connection() as conn, conn.transaction():
+            await self._verify(conn)
+            row = await (await conn.execute(
+                "SELECT model_step FROM nexusmind_run_instructions "
+                "WHERE owner_thread=%s AND run_id=%s AND input_id=%s",
+                (self.thread, run_id, input_id),
+            )).fetchone()
+        if row is None:
+            return None
+        if row["model_step"] is not None:
+            return {"status": "assigned", "model_step": row["model_step"]}
+        saved = await self.manager.load_session_snapshot(self.thread)
+        state = (saved or {}).get("state", {})
+        if state.get("active_run_id") != run_id.hex:
+            return {"status": "expired"}
+        return {"status": "interrupted" if state.get("run_status") == "interrupted" else "pending"}
+
+    def _instruction_text(self, row):
+        return self.manager.require_saver().serde.loads_typed((row["content_type"], bytes(row["content"])))
+
+    async def instructions_for_step(self, run_id, model_step):
+        """Assign pending input to a stable model boundary before invoking the model."""
+        async with self.manager.pool.connection() as conn, conn.transaction():
+            await self._verify(conn, write=True)
+            await conn.execute(
+                "UPDATE nexusmind_run_instructions SET model_step=%s "
+                "WHERE owner_thread=%s AND run_id=%s AND model_step IS NULL",
+                (model_step, self.thread, run_id),
+            )
+            rows = await (await conn.execute(
+                "SELECT content_type,content FROM nexusmind_run_instructions "
+                "WHERE owner_thread=%s AND run_id=%s AND model_step<=%s ORDER BY position",
+                (self.thread, run_id, model_step),
+            )).fetchall()
+        return [self._instruction_text(row) for row in rows]

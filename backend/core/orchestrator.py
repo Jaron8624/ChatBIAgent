@@ -975,6 +975,17 @@ class Orchestrator:
                 if not await manager.save_session_snapshot(execution_thread, progress):
                     raise ToolEvidencePersistenceError("工具检查点未保存")
 
+            read_instructions = None
+            if authenticated and execution_thread and manager.saver:
+                from infra.session_inbox import SessionInbox
+                inbox = SessionInbox(state["session_id"], state["user_id"], state["tenant_id"])
+                run_prefix = inbox.thread + ":run:"
+                if execution_thread.startswith(run_prefix):
+                    current_run_id = uuid.UUID(execution_thread.removeprefix(run_prefix))
+
+                    async def read_instructions(model_step):
+                        return await inbox.instructions_for_step(current_run_id, model_step)
+
             async def emit_tool_event(kind, event):
                 await self._emit(state["session_id"], kind, {
                     "call_id": event["call_id"], "tool_name": event["tool"],
@@ -1011,6 +1022,7 @@ class Orchestrator:
                     if catalog else get_query_metric_context(state["query"])
                 ),
                 require_sql_result=require_sql,
+                read_instructions=read_instructions,
                 **({"max_iterations": 4, "tool_guidance": (
                     "内部规定需要来源时自行调用知识库工具。证据不足时可换关键词复查。"
                     "只引用工具实际返回的内容。未查到证据时明确说明，禁止编造内部规则。"

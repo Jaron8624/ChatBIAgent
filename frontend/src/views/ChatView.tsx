@@ -307,6 +307,11 @@ export default function ChatView({
   const [wakeReady, setWakeReady] = useState<string | null>(null)
   const [wakePaused, setWakePaused] = useState(false)
   const [inboxError, setInboxError] = useState('')
+  const [activeRun, setActiveRun] = useState<{ sessionId: string; runId: string } | null>(null)
+  const [instructionStatus, setInstructionStatus] = useState('')
+  const [instructionReceipt, setInstructionReceipt] = useState<{ sessionId: string; path: string } | null>(null)
+  const instructionSubmission = useRef<{ id: string; run_id: string; query: string } | null>(null)
+  const instructionSending = useRef(false)
   const [submittingInput, setSubmittingInput] = useState(false)
   const submissionRef = useRef<QueuedInput | null>(null)
   const queueSubmitting = useRef(false)
@@ -454,6 +459,9 @@ export default function ChatView({
     setWakeReady(null)
     setBusy(true)
     setAwayFromBottom(false)
+    setActiveRun(null)
+    setInstructionStatus('')
+    setInstructionReceipt(null)
 
     const history = messages.map((m) => ({ role: m.role, content: m.content }))
     setMessages((prev) => [...prev, { role: 'user', content: query }])
@@ -487,6 +495,7 @@ export default function ChatView({
         (evt: StreamEvent) => {
           if (evt.type === 'session' && evt.session_id && evt.durable) {
             accepted = true
+            if (evt.run_id) setActiveRun({ sessionId: evt.session_id, runId: evt.run_id })
             setSessionId(evt.session_id)
             localStorage.setItem('nexusmind.activeSessionId', evt.session_id)
           }
@@ -624,6 +633,59 @@ export default function ChatView({
     }
   }
 
+  const submitInstruction = async () => {
+    const query = input.trim()
+    if (!activeRun || activeRun.sessionId !== sessionId || !query || instructionSending.current) return
+    if (query.length > 400) {
+      setInstructionStatus('本轮指令最多 400 字。')
+      return
+    }
+    instructionSending.current = true
+    setSubmittingInput(true)
+    const old = instructionSubmission.current
+    const entry = old?.run_id === activeRun.runId && old.query === query
+      ? old : { id: crypto.randomUUID(), run_id: activeRun.runId, query }
+    instructionSubmission.current = entry
+    try {
+      const path = `/session/${encodeURIComponent(activeRun.sessionId)}/instructions`
+      await api.post(path, entry)
+      setInstructionReceipt({ sessionId: activeRun.sessionId, path: `${path}/${entry.run_id}/${entry.id}` })
+      setInstructionStatus('指令已提交，等待本轮下一次工具决策。')
+      setInput(current => current.trim() === query ? '' : current)
+      instructionSubmission.current = null
+    } catch (error) {
+      setInstructionStatus((error as Error).message)
+    } finally {
+      instructionSending.current = false
+      setSubmittingInput(false)
+    }
+  }
+
+  useEffect(() => {
+    if (!instructionReceipt || instructionReceipt.sessionId !== sessionId) return
+    const controller = new AbortController()
+    const check = async () => {
+      const result = await api.get<{ status: 'pending' | 'assigned' | 'interrupted' | 'expired' }>(
+        instructionReceipt.path, controller.signal,
+      ).catch(() => null)
+      if (!result || controller.signal.aborted) return
+      if (result.status === 'assigned') {
+        setInstructionStatus('指令已分配给本轮模型决策。')
+      } else if (result.status === 'expired') {
+        setInstructionStatus('本轮已结束，追加指令未进入模型。')
+      } else if (result.status === 'interrupted') {
+        setInstructionStatus('本轮已中断，恢复后可继续处理追加指令。')
+      }
+      if (result.status === 'assigned' || result.status === 'expired') setInstructionReceipt(null)
+    }
+    void check()
+    const timer = window.setInterval(() => void check(), 1500)
+    return () => {
+      controller.abort()
+      window.clearInterval(timer)
+    }
+  }, [instructionReceipt, sessionId])
+
   const composer = (
     <form className="chat-composer" onSubmit={(event) => { event.preventDefault(); void send() }}>
       {!!pendingInputs.length && <ol aria-label="下一轮队列">
@@ -641,6 +703,10 @@ export default function ChatView({
       </ol>}
       {!!pendingInputs.length && wakePaused && <small role="status">自动运行已暂停。继续时请选择运行下一条。</small>}
       {inboxError && <small role="alert">{inboxError}</small>}
+      {instructionStatus && <small role="status">{instructionStatus}</small>}
+      {busy && activeRun?.sessionId === sessionId && activeRun && <button
+        type="button" disabled={!input.trim() || submittingInput} onClick={() => void submitInstruction()}
+      >追加到本轮</button>}
       <textarea aria-label="输入问题" placeholder="输入你的分析问题…" rows={2}
         value={input} onChange={(event) => setInput(event.target.value)}
         onKeyDown={(event) => {

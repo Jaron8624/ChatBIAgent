@@ -68,6 +68,7 @@ export interface StreamEvent {
   model_used?: string
   session_id?: string
   durable?: boolean
+  run_id?: string
   option?: Record<string, unknown>
   tool_name?: string
   status?: string
