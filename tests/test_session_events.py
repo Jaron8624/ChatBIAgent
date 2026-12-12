@@ -59,10 +59,33 @@ class SessionEventTests(unittest.IsolatedAsyncioTestCase):
             event(8, "b", "error"),
             event(9, "b", "finished"),
         ]
-        history = branch_history(entries, 5)
+        history, preview = branch_history(entries, 5)
+        self.assertIsNone(preview)
         self.assertEqual([item["content"] for item in history], ["older", "first", "recovered answer"])
-        for bad in (3, 4, 9):
+        for bad in (4, 9):
             with self.assertRaises(BranchBoundaryError):
                 branch_history(entries, bad)
         with self.assertRaises(KeyError):
             branch_history(entries, 10)
+
+    def test_middle_branch_copies_prompt_but_closes_open_work_for_display(self):
+        def event(i, kind, **payload):
+            return {"id": i, "turn_id": "run", "event": {"type": kind, **payload}}
+
+        entries = [
+            event(1, "user", content="query"),
+            event(2, "node_start", node="react_loop"),
+            event(3, "tool_start", tool_name="A", call_id="a"),
+            event(4, "tool_start", tool_name="B", call_id="b"),
+            event(5, "tool_result", tool_name="A", call_id="a", status="success"),
+            event(6, "answer", content="partial"),
+            event(7, "tool_result", tool_name="B", call_id="b", status="success"),
+        ]
+        history, preview = branch_history(entries, 6)
+        self.assertEqual(history, [{"role": "user", "content": "query"}])
+        self.assertEqual(preview["partial_answer"], "partial")
+        self.assertEqual(preview["activity"][-2], {
+            "type": "tool_closed_at_fork", "tool_name": "B", "call_id": "b", "status": "unfinished_at_fork",
+        })
+        self.assertEqual(preview["activity"][-1]["node"], "react_loop")
+        self.assertEqual(sum(x.get("status") == "success" for x in preview["activity"]), 1)

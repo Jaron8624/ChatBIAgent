@@ -17,9 +17,12 @@ interface ResumedMsg {
   content: string
 }
 
+const middleBranchEvents = new Set(['user', 'intent', 'node_start', 'node_complete', 'tool_start', 'tool_result', 'answer'])
+
 const eventLabels: Record<string, string> = {
   user: '用户提问', session: '会话建立', intent: '识别问题', node_start: '开始', node_complete: '完成',
   answer: '回答', chart: '图表', tool_start: '调用工具', tool_result: '工具结果', trace: '执行追踪', done: '图执行完成',
+  tool_closed_at_fork: '工具在分支处结束（未完成）', node_closed_at_fork: '步骤在分支处结束',
   forked: '分支起点', finished: '本轮结束', error: '执行异常', recovered: '恢复结果', interrupted: '本轮中断',
 }
 
@@ -82,12 +85,14 @@ function SessionTimeline({ sessionId, onContinue }: {
     if (turn) {
       if (type === 'answer' && content?.trim()) turn.answered = true
       if (type === 'error' || type === 'interrupted') turn.failed = true
-      if ((type === 'finished' && turn.answered && !turn.failed) ||
+      if ((!turn.failed && (middleBranchEvents.has(type) || (type === 'finished' && turn.answered))) ||
           (type === 'recovered' && content?.trim())) branchable.add(entry.id)
     }
     const previous = rows[rows.length - 1]
     if (entry.event.type === 'answer' && previous?.event.type === 'answer' && previous.turn_id === entry.turn_id) {
       previous.event.content = (previous.event.content || '') + (entry.event.content || '')
+      previous.id = entry.id
+      previous.created_at = entry.created_at
     } else {
       rows.push({ ...entry, event: { ...entry.event } })
     }
@@ -108,6 +113,17 @@ function SessionTimeline({ sessionId, onContinue }: {
           <button type="button" className="btn small" disabled={branching}
             onClick={() => void createBranch(id)}>从此处创建分支</button>}
         {event.content && <div style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{event.content}</div>}
+        {event.branch_preview && <details>
+          <summary>轮中分支的执行快照</summary>
+          {event.branch_preview.partial_answer && <p>
+            分支前的回答片段：{event.branch_preview.partial_answer}
+          </p>}
+          {event.branch_preview.activity.length > 0 && <ul>
+            {event.branch_preview.activity.map((item, index) => <li key={index}>
+              {eventLabels[item.type] || item.type} {item.tool_name || item.node || ''}
+            </li>)}
+          </ul>}
+        </details>}
       </li>)}
     </ol> : null}
     {page?.has_more && <button className="btn small" disabled={loading} onClick={loadMore}>加载更多</button>}

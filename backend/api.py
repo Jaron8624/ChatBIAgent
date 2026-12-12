@@ -2096,7 +2096,7 @@ async def branch_session(session_id: str, request: SessionBranchRequest,
     branch_key = uuid.uuid5(request.request_id, f"{thread}:{request.event_id}").hex
     child = f"sess_{user_id}_{branch_key}"
     try:
-        async with journal.manager.session_lock(thread):
+        async with journal.manager.session_lock(thread + ':branch:' + branch_key):
             if not await sessions.resume_session(session_id, user_id, tenant_id):
                 raise KeyError("session_not_found")
             context = await run_blocking(lambda: get_governance().context(
@@ -2106,12 +2106,12 @@ async def branch_session(session_id: str, request: SessionBranchRequest,
                 return {"session_id": child, "messages": existing.messages}
             if await sessions.is_session_deleted(child, user_id, tenant_id):
                 raise BranchBoundaryError("branch_previously_deleted")
-            messages = await journal.history_at(session_id, request.event_id)
+            messages, preview = await journal.history_at(session_id, request.event_id)
             await run_blocking(lambda: get_governance().context(
                 tenant_id, user_id, context.domain, context.project, child))
 
             async def save_seed(conn):
-                await journal.save_branch_seed(conn, child, session_id, request.event_id, messages)
+                await journal.save_branch_seed(conn, child, session_id, request.event_id, messages, preview)
 
             if not await sessions.save_session(child, user_id, messages,
                 state={"run_status": "completed"}, summary=messages[-1]["content"][:200],

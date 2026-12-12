@@ -72,6 +72,10 @@ export interface StreamEvent {
   option?: Record<string, unknown>
   tool_name?: string
   status?: string
+  branch_preview?: {
+    partial_answer: string
+    activity: { type: string; call_id?: string; tool_name?: string; node?: string; status?: string }[]
+  } | null
 }
 
 export interface SessionEventPage {

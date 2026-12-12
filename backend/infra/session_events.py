@@ -40,8 +40,13 @@ class BranchBoundaryError(ValueError):
     pass
 
 
+BRANCH_EVENTS = {"user", "intent", "node_start", "node_complete", "tool_start",
+                 "tool_result", "answer", "finished", "recovered"}
+OPEN_TURN_EVENTS = BRANCH_EVENTS - {"finished", "recovered"}
+
+
 def branch_history(entries, boundary):
-    """Project only settled user-visible turns through an exact journal cursor."""
+    """Build a child transcript and a separate, display-only open-turn preview."""
     inherited = []
     turns = {}
     completed = {}
@@ -51,10 +56,13 @@ def branch_history(entries, boundary):
         if kind == "forked":
             inherited = event["messages"]
         elif kind == "user":
-            turns[turn] = {"position": position, "query": event["content"], "answer": [], "failed": False}
+            turns[turn] = {"position": position, "query": event["content"], "answer": [],
+                           "failed": False, "activity": []}
         elif turn in turns:
             current = turns[turn]
-            if kind == "answer":
+            if kind in {"node_start", "node_complete", "tool_start", "tool_result"}:
+                current["activity"].append(event)
+            elif kind == "answer":
                 current["answer"].append(event["content"])
             elif kind in {"error", "interrupted"}:
                 current["failed"] = True
@@ -63,19 +71,54 @@ def branch_history(entries, boundary):
                           "" if current["failed"] else "".join(current["answer"]))
                 if answer.strip():
                     completed[turn] = (current["position"], current["query"], answer)
-                elif position == boundary:
-                    raise BranchBoundaryError("branch_requires_completed_answer")
-        if position == boundary:
-            if kind not in {"finished", "recovered"} or turn not in completed:
-                raise BranchBoundaryError("branch_requires_completed_answer")
-            history = list(inherited)
-            for _, query, answer in sorted(completed.values()):
-                history.extend([{"role": "user", "content": query},
-                                {"role": "assistant", "content": answer}])
-            if sum(len(item["content"]) for item in history) > 1_000_000:
-                raise BranchBoundaryError("branch_history_too_large")
-            return history
+        if position != boundary:
+            continue
+        if kind not in BRANCH_EVENTS or turn not in turns:
+            raise BranchBoundaryError("branch_event_unsupported")
+        history = list(inherited)
+        for _, query, answer in sorted(completed.values()):
+            history.extend([{"role": "user", "content": query},
+                            {"role": "assistant", "content": answer}])
+        preview = None
+        if kind in OPEN_TURN_EVENTS and turn not in completed and not turns[turn]["failed"]:
+            current = turns[turn]
+            history.append({"role": "user", "content": current["query"]})
+            preview = fork_preview(current)
+        elif kind in OPEN_TURN_EVENTS or turn not in completed:
+            raise BranchBoundaryError("branch_requires_valid_turn")
+        if sum(len(item["content"]) for item in history) > 1_000_000:
+            raise BranchBoundaryError("branch_history_too_large")
+        return history, preview
     raise KeyError("branch_event_not_found")
+
+
+def fork_preview(turn):
+    open_tools = {}
+    open_nodes = {}
+    activity = []
+    for event in turn["activity"]:
+        kind = event["type"]
+        if kind in {"tool_start", "tool_result"} and event.get("call_id"):
+            key = event["call_id"]
+            item = {field: event[field] for field in ("call_id", "tool_name", "status") if field in event}
+            activity.append({"type": kind, **item})
+            if kind == "tool_start":
+                open_tools[key] = item
+            else:
+                open_tools.pop(key, None)
+        elif kind in {"node_start", "node_complete"} and event.get("node"):
+            node = event["node"]
+            if kind == "node_start":
+                open_nodes[node] = open_nodes.get(node, 0) + 1
+            elif open_nodes.get(node, 0) > 0:
+                open_nodes[node] -= 1
+    for tool in open_tools.values():
+        activity.append({**tool, "type": "tool_closed_at_fork", "status": "unfinished_at_fork"})
+    for node, count in open_nodes.items():
+        if count > 0:
+            activity.append({"type": "node_closed_at_fork", "node": node, "count": count})
+    return {"partial_answer": "".join(turn["answer"])[:16000], "activity": activity,
+            "status": "closed_at_fork"}
 
 
 class SessionEventJournal:
@@ -132,7 +175,7 @@ class SessionEventJournal:
         entries = []
         after = 0
         count = 0
-        relevant = {"forked", "user", "answer", "error", "interrupted", "finished", "recovered"}
+        relevant = BRANCH_EVENTS | {"forked", "error", "interrupted"}
         while after < event_id:
             page = await self.page(session_id, after, 250, through=event_id, include_seed=True)
             if page is None or not page["events"]:
@@ -156,19 +199,26 @@ class SessionEventJournal:
         if row is None:
             raise KeyError("branch_event_not_found")
         event = self.manager.require_saver().serde.loads_typed((row["content_type"], bytes(row["content"])))
-        if event.get("type") not in {"finished", "recovered"}:
-            raise BranchBoundaryError("branch_requires_completed_answer")
+        if event.get("type") not in BRANCH_EVENTS:
+            raise BranchBoundaryError("branch_event_unsupported")
 
-    async def save_branch_seed(self, conn, session_id, parent_id, event_id, messages):
+    async def save_branch_seed(self, conn, session_id, parent_id, event_id, messages, preview):
         owner_thread = checkpoint_thread_id(session_id, self.user_id, self.tenant_id)
         content_type, content = self.manager.require_saver().serde.dumps_typed({
             "type": "forked", "source_session_id": parent_id, "source_event_id": event_id,
-            "messages": messages,
+            "messages": messages, "branch_preview": preview,
         })
-        await conn.execute("""
+        parent_thread = checkpoint_thread_id(parent_id, self.user_id, self.tenant_id)
+        result = await conn.execute("""
             INSERT INTO nexusmind_session_events(owner_thread,turn_id,content_type,content)
-            VALUES (%s,%s,%s,%s)
-        """, (owner_thread, uuid4().hex, content_type, content))
+            SELECT %s,%s,%s,%s FROM nexusmind_session_registry r
+                JOIN nexusmind_session_events e ON e.owner_thread=%s AND e.event_id=%s
+            WHERE r.session_id=%s AND r.user_id=%s AND r.tenant_id=%s AND r.status='active'
+            FOR SHARE OF r
+        """, (owner_thread, uuid4().hex, content_type, content, parent_thread, event_id,
+              parent_id, self.user_id, self.tenant_id))
+        if result.rowcount != 1:
+            raise KeyError("branch_event_not_found")
 
     async def partial_answer(self, session_id: str, run_id: str) -> str:
         saver = self.manager.require_saver()
