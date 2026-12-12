@@ -388,6 +388,7 @@ class RegistryFixTests(unittest.TestCase):
             {
                 "chat_orchestrate",
                 "chat_orchestrate_stream",
+                "_chat_stream",
                 "_sanitize_client_messages",
             },
             get_orchestrator=lambda: orch,

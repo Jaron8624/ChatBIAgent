@@ -307,6 +307,9 @@ export default function ChatView({
   const [wakeReady, setWakeReady] = useState<string | null>(null)
   const [wakePaused, setWakePaused] = useState(false)
   const [inboxError, setInboxError] = useState('')
+  const [backgroundQueue, setBackgroundQueue] = useState(false)
+  const [backgroundAvailable, setBackgroundAvailable] = useState(false)
+  const [queuePolicySaving, setQueuePolicySaving] = useState(false)
   const [activeRun, setActiveRun] = useState<{ sessionId: string; runId: string } | null>(null)
   const [instructionStatus, setInstructionStatus] = useState('')
   const [instructionReceipt, setInstructionReceipt] = useState<{ sessionId: string; path: string } | null>(null)
@@ -391,16 +394,50 @@ export default function ChatView({
 
   const inboxPath = `/session/${encodeURIComponent(sessionId)}/inbox`
   const pauseKey = `nexusmind.inboxPaused.${sessionId}`
-  const pauseWake = () => {
+  const updateQueuePolicy = async (change: { paused?: boolean; background?: boolean }) => {
+    setQueuePolicySaving(true)
+    try {
+      const result = await api.post<{ paused: boolean; background: boolean }>(`${inboxPath}/policy`, change)
+      if (change.paused !== undefined) localStorage.removeItem(pauseKey)
+      setWakePaused(result.paused || localStorage.getItem(pauseKey) === 'true')
+      setBackgroundQueue(result.background)
+      setInboxError('')
+    } finally {
+      setQueuePolicySaving(false)
+    }
+  }
+  const pauseWake = async () => {
     if (!sessionId.startsWith('sess_')) return
     localStorage.setItem(pauseKey, 'true')
     setWakePaused(true)
+    await updateQueuePolicy({ paused: true })
   }
+  const showQueueError = (error: Error) => setInboxError(error.message)
   const readInbox = async (signal?: AbortSignal) => {
-    const result = await api.get<{ pending: QueuedInput[]; can_wake: boolean }>(inboxPath, signal)
+    const result = await api.get<{
+      pending: QueuedInput[]; can_wake: boolean; paused: boolean; background: boolean; background_available: boolean
+    }>(inboxPath, signal)
     if (signal?.aborted) return
+    setBackgroundAvailable(result.background_available)
     setPendingInputs(result.pending)
     setWakeReady(result.can_wake ? sessionId : null)
+    setWakePaused(result.paused || localStorage.getItem(pauseKey) === 'true')
+    setBackgroundQueue(result.background)
+    if (result.background && signal && !abortRef.current) {
+      const snapshot = await api.post<SessionResumePayload>('/session/resume', { session_id: sessionId })
+      if (signal.aborted || abortRef.current) return
+      const visible = snapshot.messages
+        .filter(message => message.role === 'user' || message.role === 'assistant')
+        .map(({ role, content, interrupted }) => ({ role: role as ChatMsg['role'], content, interrupted }))
+      setMessages(current => {
+        const changed = visible.findIndex((message, index) =>
+          current[index]?.role !== message.role || current[index]?.content !== message.content ||
+          Boolean(current[index]?.interrupted) !== Boolean(message.interrupted))
+        const keep = changed === -1 ? visible.length : changed
+        return changed === -1 && visible.length === current.length
+          ? current : [...current.slice(0, keep), ...visible.slice(keep)]
+      })
+    }
   }
   const refreshInbox = async () => {
     if (!sessionId.startsWith('sess_')) return
@@ -411,7 +448,6 @@ export default function ChatView({
     const controller = new AbortController()
     const refresh = () => {
       if (document.visibilityState === 'visible') {
-        setWakePaused(localStorage.getItem(pauseKey) === 'true')
         void readInbox(controller.signal).catch(() => {
           if (!controller.signal.aborted) setWakeReady(null)
         })
@@ -584,7 +620,7 @@ export default function ChatView({
 
     const aborted = abortController.signal.aborted
     if (automatic && accepted && !aborted && (!finished || reportedError)) {
-      pauseWake()
+      void pauseWake().catch(showQueueError)
     }
     setMessages((prev) => {
       if (automatic && !accepted && !aborted && (!finished || reportedError)) {
@@ -613,13 +649,13 @@ export default function ChatView({
   useEffect(() => {
     const head = pendingInputs[0]
     if (busy || abortRef.current || submittingInput || !didRestore.current || !head ||
-        wakeReady !== sessionId || wakePaused || localStorage.getItem(pauseKey) === 'true' ||
+        backgroundQueue || queuePolicySaving || wakeReady !== sessionId || wakePaused || localStorage.getItem(pauseKey) === 'true' ||
         document.visibilityState !== 'visible') return
     const key = `${sessionId}:${head.id}`
     if (attemptedWake.current === key) return
     attemptedWake.current = key
     void send(head.query, head, true)
-  }, [busy, pendingInputs, wakeReady, wakePaused, sessionId, submittingInput, pauseKey, send])
+  }, [busy, pendingInputs, wakeReady, wakePaused, sessionId, submittingInput, pauseKey, send, backgroundQueue, queuePolicySaving])
 
   const [feedbackError, setFeedbackError] = useState('')
   const feedback = async (idx: number, satisfied: boolean) => {
@@ -691,17 +727,26 @@ export default function ChatView({
       {!!pendingInputs.length && <ol aria-label="下一轮队列">
         {pendingInputs.map((entry, index) => <li key={entry.id}>
           <span>{entry.query}</span>{' '}
-          {index === 0 && <button type="button" disabled={busy || wakeReady !== sessionId} onClick={() => {
-            localStorage.removeItem(pauseKey)
-            setWakePaused(false)
-            attemptedWake.current = `${sessionId}:${entry.id}`
-            void send(entry.query, entry)
-          }}>运行下一条</button>}{' '}
+          {index === 0 && !backgroundQueue && <button type="button"
+            disabled={busy || queuePolicySaving || wakeReady !== sessionId} onClick={() => {
+              attemptedWake.current = `${sessionId}:${entry.id}`
+              void updateQueuePolicy({ paused: false }).then(() => send(entry.query, entry)).catch(showQueueError)
+            }}>运行下一条</button>}{' '}
           <button type="button" onClick={() => void api.del(`${inboxPath}/${entry.id}`)
             .then(refreshInbox).catch((e: Error) => setInboxError(e.message))}>移除</button>
         </li>)}
       </ol>}
-      {!!pendingInputs.length && wakePaused && <small role="status">自动运行已暂停。继续时请选择运行下一条。</small>}
+      {!!pendingInputs.length && wakePaused && <small role="status">自动运行已暂停。继续时请选择{backgroundQueue ? '恢复队列' : '运行下一条'}。</small>}
+      {sessionId.startsWith('sess_') && backgroundAvailable && <div className="composer-actions">
+        <button className="btn small" type="button" disabled={queuePolicySaving} onClick={() => {
+          const paused = localStorage.getItem(pauseKey) === 'true' ? true : undefined
+          void updateQueuePolicy({ background: !backgroundQueue, paused }).catch(showQueueError)
+        }}>{backgroundQueue ? '关闭后台队列' : '启用后台队列（8 小时，只读）'}</button>
+        {backgroundQueue && <button className="btn small" type="button" disabled={queuePolicySaving}
+          onClick={() => void updateQueuePolicy({ paused: !wakePaused }).catch(showQueueError)}>
+          {wakePaused ? '恢复队列' : '暂停队列'}
+        </button>}
+      </div>}
       {inboxError && <small role="alert">{inboxError}</small>}
       {instructionStatus && <small role="status">{instructionStatus}</small>}
       {busy && activeRun?.sessionId === sessionId && activeRun && <button
@@ -727,8 +772,8 @@ export default function ChatView({
         {busy && sessionId.startsWith('sess_') && <button className="btn small" type="submit" disabled={!input.trim() || submittingInput}>加入下一轮</button>}
         {busy
           ? <button type="button" className="composer-send" title="停止" aria-label="停止" onClick={() => {
-            pauseWake()
-            abortRef.current?.abort()
+            const running = abortRef.current
+            void pauseWake().then(() => running?.abort()).catch(showQueueError)
           }}><Square size={15} fill="currentColor" /></button>
           : <button type="submit" className="composer-send" title={pendingInputs.length ? '加入下一轮' : '发送'}
               aria-label={pendingInputs.length ? '加入下一轮' : '发送'} disabled={!input.trim() || submittingInput}><ArrowUp size={19} /></button>}

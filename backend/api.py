@@ -615,6 +615,10 @@ async def chat_orchestrate_stream(
     except Exception:
         raise HTTPException(status_code=400, detail="请求体必须是 JSON")
 
+    return await _chat_stream(body, user_info)
+
+
+async def _chat_stream(body, user_info):
     if not isinstance(body, dict):
         raise HTTPException(status_code=400, detail="请求体必须是 JSON 对象")
 
@@ -646,6 +650,10 @@ async def chat_orchestrate_stream(
         async def start_queued(verified_session_id):
             if verified_session_id != session_id:
                 raise RuntimeError("queued_session_changed")
+            from infra.session_inbox import background_dispatch
+            policy = await inbox.policy()
+            if policy["paused"] or (background_dispatch.get() and not policy["background"]):
+                raise InboxConflict("session_inbox_not_enabled")
             session = await (await get_session_manager()).resume_session(session_id, user_id, tenant_id)
             if session is None or session.state.get("run_status") in {"running", "interrupted"}:
                 raise RuntimeError("queued_session_not_idle")
@@ -1945,7 +1953,7 @@ async def _inbox_result(operation):
 
 @router.get("/session/{session_id}/inbox")
 async def list_session_inbox(session_id: str, user_info=Depends(require_permission(Permission.CHAT))):
-    from infra.session_inbox import SessionInbox
+    from infra.session_inbox import SessionInbox, background_queue_enabled
     inbox = SessionInbox(session_id, user_info["user_id"], user_info["tenant_id"])
     pending = await _inbox_result(inbox.pending())
     # Read-only hint. The start guard still checks the snapshot again under
@@ -1955,7 +1963,33 @@ async def list_session_inbox(session_id: str, user_info=Depends(require_permissi
         session = await (await get_session_manager()).resume_session(
             session_id, user_info["user_id"], user_info["tenant_id"])
         can_wake = session is not None and session.state.get("run_status") in {None, "completed"}
-    return {"pending": pending, "can_wake": can_wake}
+    policy = await _inbox_result(inbox.policy())
+    available = background_queue_enabled()
+    return {"pending": pending, "can_wake": can_wake, "paused": policy["paused"],
+            "background": available and policy["background"], "background_available": available}
+
+
+class SessionQueuePolicy(BaseModel):
+    paused: bool | None = None
+    background: bool | None = None
+
+
+@router.post("/session/{session_id}/inbox/policy")
+async def set_session_queue_policy(session_id: str, policy: SessionQueuePolicy,
+                                   user_info=Depends(require_permission(Permission.CHAT))):
+    from infra.session_inbox import SessionInbox, background_queue_enabled
+    from governance.service import get_governance
+    inbox = SessionInbox(session_id, user_info["user_id"], user_info["tenant_id"])
+    await _inbox_result(inbox.policy())
+    if policy.background:
+        if not background_queue_enabled():
+            raise HTTPException(status_code=503, detail="background_dispatch_disabled")
+        try:
+            await run_blocking(lambda: get_governance().context(
+                inbox.tenant_id, inbox.user_id, session_id=session_id))
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+    return await _inbox_result(inbox.set_policy(paused=policy.paused, background=policy.background))
 
 
 @router.post("/session/{session_id}/inbox")

@@ -183,6 +183,13 @@ async def lifespan(app: FastAPI):
                 "才能持久化和恢复中断的图执行。"
             )
 
+        from infra.session_inbox import background_queue_enabled
+        if background_queue_enabled():
+            from infra.session_dispatch import run_background_queue
+            dispatcher = asyncio.create_task(run_background_queue(api._chat_stream))
+            background_tasks.add(dispatcher)
+            dispatcher.add_done_callback(background_tasks.discard)
+
         #所有连接成功后创建后台定时任务，每3分钟检查一次是否提取存在psql中的消息存为记忆
         worker_mode = os.getenv("UPLOAD_WORKER_MODE", "external" if os.getenv("NEXUSMIND_ENV") == "production" else "embedded")
         if worker_mode == "embedded":

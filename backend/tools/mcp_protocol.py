@@ -108,6 +108,13 @@ class MCPToolServer:
             return func
         return decorator
 
+    @staticmethod
+    def _available(tool):
+        from infra.session_inbox import background_dispatch
+        return tenant_allowed(tool.plugin_tenants) and (
+            not background_dispatch.get() or tool.side_effect == "read_only"
+        )
+
     def list_tools(self) -> Dict[str, Any]:
         """tools/list 标准响应"""
         return {
@@ -124,7 +131,7 @@ class MCPToolServer:
                         "registry_revision": self._tool_revisions[t.name],
                     }
                     for t in self._tools.values()
-                    if tenant_allowed(t.plugin_tenants)
+                    if self._available(t)
                 ]
             },
             "id": None,
@@ -142,7 +149,7 @@ class MCPToolServer:
             if tool:
                 active_span.tag("tool.category", tool.category)
                 active_span.tag("tool.side_effect", tool.side_effect)
-        if not tool or not tenant_allowed(tool.plugin_tenants):
+        if not tool or not self._available(tool):
             return {
                 "jsonrpc": "2.0",
                 "error": {"code": -32601, "message": f"Tool not found: {name}"},

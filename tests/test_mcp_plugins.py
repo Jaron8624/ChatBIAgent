@@ -42,6 +42,26 @@ class MCPPluginTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("error", await server.call_tool("facts:lookup", {}))
         handler.assert_awaited_once()
 
+    async def test_background_discovery_and_invocation_allow_only_read_only_tools(self):
+        from infra.session_inbox import background_dispatch
+
+        server = MCPToolServer()
+        read = AsyncMock(return_value="verified")
+        write = AsyncMock(return_value="written")
+        for name, effect, handler in (("lookup", "read_only", read), ("change", "unknown", write)):
+            server.register_tool(ToolDefinition(name, name, {"type": "object"},
+                                                handler=handler, side_effect=effect))
+        token = background_dispatch.set(True)
+        try:
+            listed = server.list_tools()["result"]["tools"]
+            self.assertEqual([item["name"] for item in listed], ["lookup"])
+            self.assertIn("error", await server.call_tool("change", {}))
+            self.assertNotIn("error", await server.call_tool("lookup", {}))
+        finally:
+            background_dispatch.reset(token)
+        write.assert_not_called()
+        read.assert_awaited_once()
+
     def test_only_enabled_manifest_entries_can_connect(self):
         entries = [{"id": "metrics", "title": "Metrics", "enabled": True,
                     "tenants": ["finance"], "tools": ["lookup"]},

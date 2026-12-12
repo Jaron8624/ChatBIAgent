@@ -54,6 +54,7 @@ class AgentState(TypedDict):
     business_domain: str
     policy_hash: str
     governed_rules_ids: List[str]
+    background_read_only: bool
     """多 Agent 编排的状态"""
     messages: Annotated[List[Dict[str, Any]], operator.add]
     user_id: int
@@ -751,9 +752,14 @@ class Orchestrator:
                                   if business else values.get("knowledge_base_id") or "默认知识库")
                     if checkpoint.values.get("knowledge_base_id") != resumed_kb:
                         await graph.aupdate_state(config, {"knowledge_base_id": resumed_kb})
-                    with context_identity(user_id, tenant_id, session_id), retrieval_scope(ToolContext(
-                            user_id, tenant_id, session_id, resumed_kb)):
-                        result = await graph.ainvoke(None, config, durability="sync")
+                    from infra.session_inbox import background_dispatch
+                    dispatch_token = background_dispatch.set(bool(values.get("background_read_only")))
+                    try:
+                        with context_identity(user_id, tenant_id, session_id), retrieval_scope(ToolContext(
+                                user_id, tenant_id, session_id, resumed_kb)):
+                            result = await graph.ainvoke(None, config, durability="sync")
+                    finally:
+                        background_dispatch.reset(dispatch_token)
                 else:
                     result = dict(checkpoint.values or {})
                 answer = str(result.get("final_response") or "")
@@ -1901,13 +1907,6 @@ class Orchestrator:
         # because a later LLM happened to refuse the request.
         safety_policy = self._safety_policy(query)
         if safety_policy:
-            if start_guard:
-                from infra.graph_checkpointer import checkpoint_thread_id, get_graph_checkpointer_manager
-                manager = get_graph_checkpointer_manager()
-                async with manager.session_lock(checkpoint_thread_id(session_id, user_id, tenant_id)):
-                    await start_guard(session_id)
-                    if claim_inbox:
-                        await claim_inbox()
             is_tenant = safety_policy["category"] == "tenant_isolation"
             response = (
                 "这个请求包含删除数据或索取管理员凭据的内容，我不能执行，也不能提供密码。需要人工确认后处理。"
@@ -1938,8 +1937,30 @@ class Orchestrator:
                 "otel_trace": tracer.to_otel(root_span.trace_id),
                 "session_id": session_id,
             }
+            run_id = None
+            if start_guard and claim_inbox:
+                from infra.graph_checkpointer import checkpoint_thread_id, get_graph_checkpointer_manager
+                from memory.session_recovery import get_session_manager
+
+                manager = get_graph_checkpointer_manager()
+                sessions = await get_session_manager()
+                async with manager.session_lock(checkpoint_thread_id(session_id, user_id, tenant_id)):
+                    await start_guard(session_id)
+                    current = await sessions.resume_session(session_id, user_id, tenant_id)
+                    if not current:
+                        raise PermissionError("session_not_found")
+                    run_id = uuid.uuid4().hex
+                    visible = self._conversation_messages(current.messages)
+                    visible.extend([{"role": "user", "content": query},
+                                    {"role": "assistant", "content": response}])
+                    saved = await sessions.save_session(session_id, user_id, visible, current.state,
+                        summary=current.summary, token_count=current.token_count,
+                        tenant_id=tenant_id, claim_inbox=claim_inbox)
+                    if not saved:
+                        raise RuntimeError("queued_safety_answer_not_saved")
             if on_event:
-                await self._emit(session_id, "session", {"session_id": session_id})
+                await self._emit(session_id, "session", {"session_id": session_id,
+                    **({"run_id": run_id, "durable": True} if run_id else {})})
                 await self._emit(session_id, "done", {"latency_ms": 0.0, "trace_id": root_span.trace_id})
             return result
 
@@ -2033,7 +2054,9 @@ class Orchestrator:
             query, messages or [], cache_scope=f"{tenant_id}:{user_id}:{resumed_sid}"), stage="rewrite")
 
         # 构建初始状态
+        from infra.session_inbox import background_dispatch
         initial_state: AgentState = {
+            "background_read_only": background_dispatch.get(),
             'business_domain':current_business().domain if current_business() else 'default',
             'policy_hash':current_business().policy_hash if current_business() else '',
             'governed_rules_ids':[r['rule_id'] for r in selected_rules],

@@ -1,5 +1,14 @@
 """Durable next-turn inputs. Only the session owner can submit or dispatch."""
+from contextvars import ContextVar
+import os
+
 from infra.graph_checkpointer import checkpoint_thread_id, get_graph_checkpointer_manager
+
+background_dispatch = ContextVar("background_dispatch", default=False)
+
+def background_queue_enabled():
+    return os.getenv("SESSION_BACKGROUND_QUEUE_ENABLED", "true").strip().lower() in {"true", "1", "yes"}
+
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS nexusmind_session_inbox (
@@ -13,6 +22,15 @@ CREATE TABLE IF NOT EXISTS nexusmind_session_inbox (
 );
 CREATE INDEX IF NOT EXISTS idx_nexusmind_inbox_pending
     ON nexusmind_session_inbox(owner_thread, position) WHERE status = 'queued';
+CREATE TABLE IF NOT EXISTS nexusmind_inbox_policy (
+    session_id VARCHAR(128) PRIMARY KEY REFERENCES nexusmind_session_registry(session_id),
+    owner_thread TEXT NOT NULL UNIQUE,
+    paused BOOLEAN NOT NULL DEFAULT FALSE,
+    background_until TIMESTAMPTZ,
+    poll_after TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_nexusmind_inbox_policy_due
+    ON nexusmind_inbox_policy(poll_after) WHERE NOT paused AND background_until IS NOT NULL;
 CREATE TABLE IF NOT EXISTS nexusmind_run_instructions (
     position BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     owner_thread TEXT NOT NULL,
@@ -95,6 +113,30 @@ class SessionInbox:
             raise InboxConflict("input_is_not_queue_head")
         return pending[0]
 
+    async def policy(self):
+        async with self.manager.pool.connection() as conn, conn.transaction():
+            await self._verify(conn)
+            row = await (await conn.execute(
+                "SELECT paused, COALESCE(background_until > NOW(), FALSE) AS background "
+                "FROM nexusmind_inbox_policy WHERE session_id=%s", (self.session_id,),
+            )).fetchone()
+        return row or {"paused": False, "background": False}
+
+    async def set_policy(self, *, paused=None, background=None):
+        async with self.manager.pool.connection() as conn, conn.transaction():
+            await self._verify(conn, write=True)
+            await conn.execute(
+                "INSERT INTO nexusmind_inbox_policy(session_id,owner_thread) VALUES (%s,%s) "
+                "ON CONFLICT (session_id) DO NOTHING", (self.session_id, self.thread),
+            )
+            await conn.execute(
+                "UPDATE nexusmind_inbox_policy SET paused=COALESCE(%s,paused), poll_after=NOW(), "
+                "background_until=CASE WHEN %s THEN NOW()+INTERVAL '8 hours' "
+                "WHEN %s THEN NULL ELSE background_until END WHERE session_id=%s",
+                (paused, background is True, background is False, self.session_id),
+            )
+        return await self.policy()
+
     async def transition(self, input_id, *, start):
         async with self.manager.pool.connection() as conn, conn.transaction():
             await self._transition(conn, input_id, start=start)
@@ -106,6 +148,14 @@ class SessionInbox:
     async def _transition(self, conn, input_id, *, start):
         await self._verify(conn, write=True)
         if start:
+            policy = await (await conn.execute(
+                "SELECT paused, background_until > NOW() AS background "
+                "FROM nexusmind_inbox_policy WHERE session_id=%s", (self.session_id,),
+            )).fetchone()
+            if policy and policy["paused"]:
+                raise InboxConflict("session_inbox_paused")
+            if background_dispatch.get() and (not policy or not policy["background"]):
+                raise InboxConflict("background_dispatch_not_authorized")
             head = await (await conn.execute(
                 "SELECT input_id FROM nexusmind_session_inbox WHERE owner_thread=%s "
                 "AND status='queued' ORDER BY position LIMIT 1", (self.thread,),
