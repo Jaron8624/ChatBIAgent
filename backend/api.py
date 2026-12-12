@@ -2075,6 +2075,57 @@ async def replay_session_events(
     return page
 
 
+class SessionBranchRequest(BaseModel):
+    request_id: uuid.UUID
+    event_id: int = Field(ge=1, le=9223372036854775807)
+
+
+@router.post("/session/{session_id}/branches")
+async def branch_session(session_id: str, request: SessionBranchRequest,
+                         user_info=Depends(require_permission(Permission.CHAT))):
+    from governance.service import get_governance
+    from infra.graph_checkpointer import GraphCheckpointBusy, checkpoint_thread_id
+    from infra.session_events import BranchBoundaryError, SessionEventJournal
+
+    user_id, tenant_id = user_info["user_id"], user_info["tenant_id"]
+    if user_id <= 0:
+        raise HTTPException(status_code=404, detail="session_not_found")
+    journal = SessionEventJournal(user_id, tenant_id)
+    sessions = await get_session_manager()
+    thread = checkpoint_thread_id(session_id, user_id, tenant_id)
+    branch_key = uuid.uuid5(request.request_id, f"{thread}:{request.event_id}").hex
+    child = f"sess_{user_id}_{branch_key}"
+    try:
+        async with journal.manager.session_lock(thread):
+            if not await sessions.resume_session(session_id, user_id, tenant_id):
+                raise KeyError("session_not_found")
+            context = await run_blocking(lambda: get_governance().context(
+                tenant_id, user_id, session_id=session_id))
+            existing = await sessions.resume_session(child, user_id, tenant_id)
+            if existing:
+                return {"session_id": child, "messages": existing.messages}
+            if await sessions.is_session_deleted(child, user_id, tenant_id):
+                raise BranchBoundaryError("branch_previously_deleted")
+            messages = await journal.history_at(session_id, request.event_id)
+            await run_blocking(lambda: get_governance().context(
+                tenant_id, user_id, context.domain, context.project, child))
+
+            async def save_seed(conn):
+                await journal.save_branch_seed(conn, child, session_id, request.event_id, messages)
+
+            if not await sessions.save_session(child, user_id, messages,
+                state={"run_status": "completed"}, summary=messages[-1]["content"][:200],
+                tenant_id=tenant_id, claim_inbox=save_seed):
+                raise BranchBoundaryError("branch_save_failed")
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc.args[0])) from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except (BranchBoundaryError, GraphCheckpointBusy) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"session_id": child, "messages": messages}
+
+
 @router.post("/session/recover")
 async def recover_session_execution(
     request: Request,
@@ -2110,7 +2161,7 @@ async def recover_session_execution(
         from infra.session_events import SessionEventJournal
         journal = SessionEventJournal(user_info["user_id"], user_info["tenant_id"])
         try:
-            await journal.append(session_id, uuid.uuid4().hex, {
+            await journal.append(session_id, result.get("recovered_run_id") or uuid.uuid4().hex, {
                 "type": "recovered", "content": result.get("final_response", "")
             })
         except Exception:

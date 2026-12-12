@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { api, replaySessionEvents, type SessionEventPage } from '../lib/api'
 import { Card, Empty, Loading, Tag, fmtTime } from '../components/ui'
 
@@ -20,13 +20,37 @@ interface ResumedMsg {
 const eventLabels: Record<string, string> = {
   user: '用户提问', session: '会话建立', intent: '识别问题', node_start: '开始', node_complete: '完成',
   answer: '回答', chart: '图表', tool_start: '调用工具', tool_result: '工具结果', trace: '执行追踪', done: '图执行完成',
-  finished: '本轮结束', error: '执行异常', recovered: '恢复结果', interrupted: '本轮中断',
+  forked: '分支起点', finished: '本轮结束', error: '执行异常', recovered: '恢复结果', interrupted: '本轮中断',
 }
 
-function SessionTimeline({ sessionId }: { sessionId: string }) {
+function SessionTimeline({ sessionId, onContinue }: {
+  sessionId: string
+  onContinue: (session: { session_id: string; messages: ResumedMsg[] }) => void
+}) {
   const [page, setPage] = useState<SessionEventPage | null>(null)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
+  const [branching, setBranching] = useState(false)
+  const branchRequest = useRef<{ eventId: number; key: string } | null>(null)
+  const createBranch = async (eventId: number) => {
+    const attempt = branchRequest.current?.eventId === eventId
+      ? branchRequest.current : { eventId, key: crypto.randomUUID() }
+    branchRequest.current = attempt
+    setBranching(true)
+    setError('')
+    try {
+      const child = await api.post<{ session_id: string; messages: ResumedMsg[] }>(
+        `/session/${encodeURIComponent(sessionId)}/branches`,
+        { event_id: eventId, request_id: attempt.key },
+      )
+      branchRequest.current = null
+      onContinue(child)
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setBranching(false)
+    }
+  }
   useEffect(() => {
     const controller = new AbortController()
     replaySessionEvents(sessionId, 0, controller.signal).then(setPage).catch((e: Error) => {
@@ -49,7 +73,18 @@ function SessionTimeline({ sessionId }: { sessionId: string }) {
   }
 
   const rows: SessionEventPage['events'] = []
+  const turnState = new Map<string, { answered: boolean; failed: boolean }>()
+  const branchable = new Set<number>()
   for (const entry of page?.events ?? []) {
+    const { type, content } = entry.event
+    if (type === 'user') turnState.set(entry.turn_id, { answered: false, failed: false })
+    const turn = turnState.get(entry.turn_id)
+    if (turn) {
+      if (type === 'answer' && content?.trim()) turn.answered = true
+      if (type === 'error' || type === 'interrupted') turn.failed = true
+      if ((type === 'finished' && turn.answered && !turn.failed) ||
+          (type === 'recovered' && content?.trim())) branchable.add(entry.id)
+    }
     const previous = rows[rows.length - 1]
     if (entry.event.type === 'answer' && previous?.event.type === 'answer' && previous.turn_id === entry.turn_id) {
       previous.event.content = (previous.event.content || '') + (entry.event.content || '')
@@ -69,6 +104,9 @@ function SessionTimeline({ sessionId }: { sessionId: string }) {
         {event.node || event.tool_name || event.intent || ''}
         {event.status && ` · ${event.status}`}
         {event.latency_ms != null && ` · ${Math.round(event.latency_ms)} ms`}
+        {branchable.has(id) &&
+          <button type="button" className="btn small" disabled={branching}
+            onClick={() => void createBranch(id)}>从此处创建分支</button>}
         {event.content && <div style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{event.content}</div>}
       </li>)}
     </ol> : null}
@@ -264,7 +302,7 @@ export default function SessionsView({
                 </div>
               ))}
             </div>
-            <SessionTimeline key={resumed.session_id} sessionId={resumed.session_id} />
+            <SessionTimeline key={resumed.session_id} sessionId={resumed.session_id} onContinue={onContinue} />
             <button
               className="btn small"
               style={{ marginTop: 12 }}

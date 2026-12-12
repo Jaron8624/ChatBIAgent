@@ -790,6 +790,7 @@ class Orchestrator:
 
         result["session_id"] = session_id
         result["recovered"] = True
+        result["recovered_run_id"] = run_id
         return result
 
     async def _supervisor_node(self, state: AgentState) -> Dict[str, Any]:

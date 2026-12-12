@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
-from infra.session_events import SessionEventJournal
+from infra.session_events import BranchBoundaryError, SessionEventJournal, branch_history
 
 
 async def frames():
@@ -43,3 +43,26 @@ class SessionEventTests(unittest.IsolatedAsyncioTestCase):
         await stream.aclose()
         calls = [call.args[2] for call in journal.append.await_args_list]
         self.assertEqual(calls[-2:], [{"type": "answer", "content": "结果"}, {"type": "interrupted"}])
+
+    def test_branch_uses_the_exact_settled_cursor_and_full_recovered_answer(self):
+        def event(i, turn, kind, **payload):
+            return {"id": i, "turn_id": turn, "event": {"type": kind, **payload}}
+
+        entries = [
+            event(1, "seed", "forked", messages=[{"role": "user", "content": "older"}]),
+            event(2, "a", "user", content="first"),
+            event(3, "a", "answer", content="partial"),
+            event(4, "a", "interrupted"),
+            event(5, "a", "recovered", content="recovered answer"),
+            event(6, "b", "user", content="later"),
+            event(7, "b", "answer", content="later answer"),
+            event(8, "b", "error"),
+            event(9, "b", "finished"),
+        ]
+        history = branch_history(entries, 5)
+        self.assertEqual([item["content"] for item in history], ["older", "first", "recovered answer"])
+        for bad in (3, 4, 9):
+            with self.assertRaises(BranchBoundaryError):
+                branch_history(entries, bad)
+        with self.assertRaises(KeyError):
+            branch_history(entries, 10)
