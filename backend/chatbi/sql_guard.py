@@ -233,7 +233,8 @@ class SQLGuardPipeline:
     def __init__(self, max_repair_rounds: int = 2):
         self.validator = SQLValidator()
         self.checker = ResultSanityChecker()
-        self.repair_agent = SQLSelfRepairAgent()
+        # Pure validation and execution must work without model credentials.
+        self.repair_agent = SQLSelfRepairAgent() if max_repair_rounds > 0 else None
         self.max_repair_rounds = max_repair_rounds
 
     async def run(self, sql: str, query: str = "") -> ValidationResult:

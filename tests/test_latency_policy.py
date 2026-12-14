@@ -330,6 +330,14 @@ class RerankLatency(unittest.IsolatedAsyncioTestCase):
 
 
 class SQLThreadContext(unittest.IsolatedAsyncioTestCase):
+    async def test_no_repair_never_constructs_model(self):
+        from chatbi.sql_guard import SQLGuardPipeline
+        with patch("chatbi.sql_guard.create_chat_model", side_effect=AssertionError("unexpected model")):
+            guard = SQLGuardPipeline(max_repair_rounds=0)
+            self.assertIsNone(guard.repair_agent)
+            invalid = await guard.run("DROP TABLE olist_orders_dataset", "删除")
+            self.assertFalse(invalid.ok)
+
     async def test_guard_offload_keeps_authenticated_business_context(self):
         from chatbi.sql_guard import SQLGuardPipeline
         from governance.context import BusinessContext,business_context,current
