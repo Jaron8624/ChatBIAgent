@@ -186,7 +186,8 @@ def get_table_schema() -> str:
                     })
                 cursor.execute(f"SELECT COUNT(*) FROM {table_name}")
                 row_count = cursor.fetchone()[0]
-                schema_info[f"olist.{table_name}"] = {
+                # SQLite opens Olist as the main database. Only Chinook is attached.
+                schema_info[table_name] = {
                     "database": "Olist 巴西电商",
                     "columns": columns,
                     "row_count": row_count,

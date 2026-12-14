@@ -195,8 +195,8 @@ async def main():
         if schema.startswith('memory_proof_') and len(schema) == 45:
             await admin.execute(f'DROP SCHEMA "{schema}" CASCADE')
         await admin.close()
-    import subprocess
-    names = subprocess.check_output(['git', 'ls-files', '--cached', '--others', '--exclude-standard', 'backend', 'scripts', 'tests'], cwd=ROOT).decode().splitlines()
+    names = sorted(p.relative_to(ROOT).as_posix() for folder in ('backend', 'scripts', 'tests')
+                   for p in (ROOT / folder).rglob('*.py') if p.is_file() and not p.is_symlink())
     report = {'run_id': run_id, 'status': status, 'checks': checks, 'model_calls': model.calls,
               'embedding_dimension': len(actual_vector) if 'actual_vector' in locals() else 0,
               'environment': 'disposable PostgreSQL schema, configured real LLM and Embedding; no production traffic',

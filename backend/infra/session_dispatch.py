@@ -10,8 +10,9 @@ from infra.session_inbox import InboxConflict, background_dispatch
 logger = logging.getLogger(__name__)
 
 
-async def next_candidate():
-    manager = get_graph_checkpointer_manager()
+async def next_candidate(manager=None):
+    if manager is None:
+        manager = get_graph_checkpointer_manager()
     async with manager.pool.connection() as conn, conn.transaction():
         cursor = await conn.execute("""
             WITH next_poll AS (

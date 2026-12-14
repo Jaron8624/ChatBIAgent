@@ -113,6 +113,8 @@ class GraphCheckpointerManager:
 
     def __init__(self) -> None:
         self.pool = None
+        self.execution_pool = None
+        self.snapshot_pool = None
         self.saver = None
 
     async def initialize(self, dsn: str | None = None) -> None:
@@ -201,15 +203,23 @@ class GraphCheckpointerManager:
                 ):
                     yield _restore_checkpoint_tuple(checkpoint_tuple, self.serde)
 
-        pool = AsyncConnectionPool(
-            conninfo=dsn,
-            min_size=1,
-            max_size=max(4, int(os.getenv("GRAPH_CHECKPOINT_POOL_SIZE", "10"))),
-            kwargs={"autocommit": True, "row_factory": dict_row},
-            open=False,
-        )
+        budget = max(4, int(os.getenv("GRAPH_CHECKPOINT_POOL_SIZE", "10")))
+        execution_slots = budget // 2
+        snapshot_slots = max(1, budget // 5)
+
+        def make_pool(size):
+            return AsyncConnectionPool(
+                conninfo=dsn, min_size=1, max_size=size,
+                kwargs={"autocommit": True, "row_factory": dict_row}, open=False,
+            )
+
+        pool = make_pool(budget - execution_slots - snapshot_slots)
+        execution_pool = make_pool(execution_slots)
+        snapshot_pool = make_pool(snapshot_slots)
         try:
             await pool.open(wait=True)
+            await execution_pool.open(wait=True)
+            await snapshot_pool.open(wait=True)
             saver = EncryptedAsyncPostgresSaver(
                 pool, serde=EncryptedCheckpointSerializer()
             )
@@ -242,10 +252,12 @@ class GraphCheckpointerManager:
                     from infra.session_inbox import SCHEMA as SESSION_INBOX_SCHEMA
                     await conn.execute(SESSION_INBOX_SCHEMA)
             self.pool = pool
+            self.execution_pool = execution_pool
+            self.snapshot_pool = snapshot_pool
             self.saver = saver
             logger.info("LangGraph PostgreSQL 检查点已初始化")
-        except Exception:
-            await pool.close()
+        except BaseException:
+            await asyncio.gather(pool.close(), execution_pool.close(), snapshot_pool.close())
             raise
 
     def require_saver(self):
@@ -255,24 +267,33 @@ class GraphCheckpointerManager:
 
     @asynccontextmanager
     async def session_lock(self, thread_id: str) -> AsyncIterator[None]:
-        if self.pool is None:
+        lock_pool = self.snapshot_pool if thread_id.endswith(":snapshot") else self.execution_pool
+        if lock_pool is None:
             raise RuntimeError("LangGraph 检查点尚未初始化")
-        async with self.pool.connection() as conn:
-            row = await (
-                await conn.execute(
-                    "SELECT pg_try_advisory_lock(hashtextextended(%s, 0)) AS locked",
-                    (thread_id,),
-                )
-            ).fetchone()
+        async with lock_pool.connection() as conn:
+            try:
+                row = await (
+                    await conn.execute(
+                        "SELECT pg_try_advisory_lock(hashtextextended(%s, 0)) AS locked",
+                        (thread_id,),
+                    )
+                ).fetchone()
+            except BaseException:
+                await conn.close()
+                raise
             if not row or not row["locked"]:
                 raise GraphCheckpointBusy("该会话已有请求正在运行，请稍后再试")
             try:
                 yield
             finally:
-                await conn.execute(
-                    "SELECT pg_advisory_unlock(hashtextextended(%s, 0))",
-                    (thread_id,),
-                )
+                try:
+                    await conn.execute(
+                        "SELECT pg_advisory_unlock(hashtextextended(%s, 0))",
+                        (thread_id,),
+                    )
+                except BaseException:
+                    await conn.close()
+                    raise
 
     async def touch_thread(self, thread_id: str) -> None:
         if self.pool is None:
@@ -409,9 +430,11 @@ class GraphCheckpointerManager:
         return removed
 
     async def close(self) -> None:
-        if self.pool is not None:
-            await self.pool.close()
+        await asyncio.gather(*(pool.close() for pool in
+                               (self.pool, self.execution_pool, self.snapshot_pool) if pool is not None))
         self.pool = None
+        self.execution_pool = None
+        self.snapshot_pool = None
         self.saver = None
 
 

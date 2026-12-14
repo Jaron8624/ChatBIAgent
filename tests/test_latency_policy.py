@@ -17,6 +17,22 @@ def fixture():
 
 
 class CountPolicy(unittest.TestCase):
+    def test_catalog_enums_are_bounded_and_column_scoped(self):
+        from chatbi.schema_retrieval import enum_guidance
+        guide = enum_guidance(dict(columns=["status", "name", "huge"],
+            enum_values={"status":["ACTIVE"], "private":["hidden"], "name":["x\ny"], "huge":["spam"]*13}))
+        self.assertIn("ACTIVE", guide)
+        for excluded in ("hidden", "name", "spam"):
+            self.assertNotIn(excluded, guide)
+    def test_schema_names_can_be_queried(self):
+        import json
+        from tools.sql_executor import get_table_schema, execute_sql
+        tables = json.loads(get_table_schema())
+        for key in ("olist_orders_dataset", "chinook.Invoice"):
+            self.assertIn(key, tables)
+            self.assertEqual(json.loads(execute_sql(f"SELECT COUNT(*) FROM {key}"))["rows"],
+                             [[tables[key]["row_count"]]])
+
     def test_registered_calendar_count_does_not_ignore_extra_conditions(self):
         from chatbi.text2sql_pipeline import compile_catalog_year_count
         catalog = {"calendar_year_count": {"table": "Orders", "date_column": "OrderDate",
@@ -62,6 +78,13 @@ class CountPolicy(unittest.TestCase):
             routed,guard=fixture();setattr(guard,field,value)
             self.assertIsNone(verified_count_answer('统计订单总数',routed,guard),(field,value))
 
+    def test_count_filter_must_match_in_both_directions(self):
+        routed, guard = fixture()
+        self.assertIsNone(verified_count_answer("订单量只看delivered状态", routed, guard))
+        routed["ir"]["filters"] = {"order_status": "shipped"}
+        self.assertIsNone(verified_count_answer("订单量只看delivered状态", routed, guard))
+        self.assertIsNone(verified_count_answer("订单总数", routed, guard))
+
     def test_extra_filters_and_dimensions_are_not_dropped(self):
         for field,value in [('filters',{'purchase_year':'2025'}),('dimensions',['customer_state']),('metrics',['sales_revenue'])]:
             routed,guard=fixture();routed['ir'][field]=value
@@ -101,6 +124,47 @@ class Routing(unittest.TestCase):
 
 
 class Review(unittest.IsolatedAsyncioTestCase):
+    async def test_empty_answer_is_not_a_success(self):
+        judge = ReflectionAgent.__new__(ReflectionAgent)
+        judge.model = SimpleNamespace(ainvoke=AsyncMock())
+        for answer in ("", "   ", None):
+            result = await judge.process({"query": "订单数量", "final_response": answer})
+            self.assertFalse(result["reflection_passed"])
+        judge.model.ainvoke.assert_not_awaited()
+
+    async def test_single_source_can_use_unused_evidence_budget(self):
+        judge = ReflectionAgent.__new__(ReflectionAgent)
+        judge.model = SimpleNamespace(ainvoke=AsyncMock(return_value=SimpleNamespace(
+            content='{"consistent":true,"passed":true,"feedback":""}')))
+        source = "订单可在个人中心查看。" * 145 + "审批通过后五个工作日内到账。"
+        result = await judge.process({"query": "多久到账", "final_response": "五个工作日内",
+            "tool_events": [{"tool_name":"search_knowledge_base", "status":"success", "result":source}]})
+        self.assertTrue(result["reflection_passed"])
+        self.assertIn(source, str(judge.model.ainvoke.call_args))
+
+    async def test_streamed_knowledge_draft_waits_for_review(self):
+        async def chunks(messages):
+            for content in ("草稿正文", '\n```chart\n{"value":42}\n```'):
+                yield SimpleNamespace(content=content)
+
+        for approved in (True, False):
+            agent = Orchestrator.__new__(Orchestrator)
+            agent.monitor = SimpleNamespace(record=lambda *args, **kwargs: None)
+            agent.skills_manager = SimpleNamespace(inject_skills_into_prompt=lambda *args, **kwargs: "")
+            agent._emit = AsyncMock()
+            agent.reflection_agent = SimpleNamespace(process=AsyncMock(return_value={"reflection_passed": approved}))
+            state = {"query": "内部指标如何定义", "intent": "knowledge_query", "rag_result": "指标说明"}
+            with patch("core.orchestrator.create_chat_model", return_value=SimpleNamespace(astream=chunks)):
+                state.update(await agent._synthesize_node(state))
+            self.assertIn("草稿正文", state["final_response"])
+            self.assertFalse(any(call.args[1] in ("answer", "chart") for call in agent._emit.call_args_list))
+            state.update(await agent._reflection_node(state))
+            emitted = [call.args[1] for call in agent._emit.call_args_list]
+            self.assertEqual(emitted.count("chart"), int(approved))
+            self.assertEqual(emitted.count("answer"), 1)
+            self.assertEqual("草稿正文" in state["final_response"], approved)
+            self.assertEqual("草稿正文" in str(agent._emit.call_args_list), approved)
+
     async def test_guarded_sql_success_reaches_answer_stage(self):
         agent = Orchestrator.__new__(Orchestrator)
         agent._emit = AsyncMock()
@@ -183,7 +247,7 @@ class Review(unittest.IsolatedAsyncioTestCase):
     async def test_reviewer_receives_only_successful_retrieval_evidence(self):
         judge = ReflectionAgent.__new__(ReflectionAgent)
         judge.model = SimpleNamespace(ainvoke=AsyncMock(return_value=SimpleNamespace(
-            content='{"passed":true,"feedback":""}')))
+            content='{"consistent":true,"passed":true,"feedback":""}')))
         result = await judge.process({"query": "退款观察期多久", "final_response": "9天",
             "tool_events": [
                 {"tool_name": "search_knowledge_base", "status": "success", "result": "原文：九天。"},
@@ -201,6 +265,19 @@ class Review(unittest.IsolatedAsyncioTestCase):
         agent.reflection_agent.process.assert_not_awaited()
         await agent._reflection_node({'verified_answer':'42','final_response':'42 plus an unsupported claim'})
         agent.reflection_agent.process.assert_awaited_once()
+
+    async def test_review_requires_consistent_facts(self):
+        judge = ReflectionAgent.__new__(ReflectionAgent)
+        judge.model = SimpleNamespace(ainvoke=AsyncMock(return_value=SimpleNamespace(content='{}')))
+        result = await judge.process({"query":"数量", "final_response":"123"})
+        self.assertTrue(result["reflection_error"])
+        self.assertFalse(result["reflection_passed"])
+        judge = ReflectionAgent.__new__(ReflectionAgent)
+        for payload in ('{"consistent":false,"passed":true}', '{"passed":true}',
+                        '{"consistent":"false","passed":true}', '{"consistent":true,"passed":false}'):
+            judge.model = SimpleNamespace(ainvoke=AsyncMock(return_value=SimpleNamespace(content=payload)))
+            verdict = await judge.process({"query":"增长率", "final_response":"20%"})
+            self.assertFalse(verdict["reflection_passed"])
 
     async def test_review_failure_does_not_publish_buffered_claim(self):
         agent=Orchestrator.__new__(Orchestrator);agent._emit=AsyncMock()
@@ -221,6 +298,14 @@ class Review(unittest.IsolatedAsyncioTestCase):
 
 
 class RerankLatency(unittest.IsolatedAsyncioTestCase):
+    async def test_no_implicit_cross_provider_key(self):
+        from rag.documents_process import rerank_documents
+        env = dict(RERANK_URL="https://rank.test/rerank", BASE_URL="https://chat.test",
+                   DASHSCOPE_API_KEY="fixture")
+        with patch.dict(os.environ, env, clear=True), patch("rag.documents_process.httpx.AsyncClient") as client:
+            self.assertIsNone(await rerank_documents("question", ["doc"]))
+            client.assert_not_called()
+
     async def test_missing_url_does_not_sleep_or_send(self):
         from rag.documents_process import rerank_documents
         with patch.dict(os.environ,{'RERANK_URL':'','RERANK_API_KEY':'fixture-only'}), patch('rag.documents_process.asyncio.sleep',new_callable=AsyncMock) as sleep, patch('rag.documents_process.httpx.AsyncClient') as client:

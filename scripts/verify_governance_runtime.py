@@ -10,7 +10,6 @@ import hashlib
 import json
 import os
 import re
-import subprocess
 import sys
 import tempfile
 import time
@@ -369,6 +368,7 @@ async def main():
         gate = GateEngine(
             GatePolicy(
                 min_cases=3,
+                required_suite_pass_rates={"security": 1.0, "regression": 1.0},
                 required_metrics=["sql_result_accuracy", "safety"],
                 require_usage_metrics=True,
                 max_latency_ratio=20,
@@ -488,24 +488,10 @@ async def main():
         if re.fullmatch("governance_proof_[0-9a-f]{32}", schema):
             await admin.execute(f'DROP SCHEMA "{schema}" CASCADE')
         await admin.close()
-    names = (
-        subprocess.check_output(
-            [
-                "git",
-                "ls-files",
-                "--cached",
-                "--others",
-                "--exclude-standard",
-                "backend",
-                "scripts",
-                "tests",
-                "docs/knowledge",
-            ],
-            cwd=ROOT,
-        )
-        .decode()
-        .splitlines()
-    )
+    names = sorted(path.relative_to(ROOT).as_posix()
+                   for folder in ('backend', 'scripts', 'tests', 'docs/knowledge')
+                   for path in (ROOT / folder).rglob('*')
+                   if path.suffix in {'.py', '.json', '.md'} and not path.is_symlink())
     report = {
         "run_id": run_id,
         "status": status,

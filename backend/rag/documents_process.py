@@ -233,16 +233,6 @@ async def rerank_documents(query: str, documents: list, top_n=5):
         documents = documents[:max_input]
 
     rerank_model = os.getenv("RERANK_MODEL", "gte-rerank-v2")
-    # Rerank key 独立配置，缺省回退到 DASHSCOPE_API_KEY（向后兼容）
-    api_key = (
-        os.getenv("RERANK_API_KEY")
-        or os.getenv("EMBEDDING_API_KEY")  # SiliconFlow 场景下与 embedding 共用 key
-        or os.getenv("DASHSCOPE_API_KEY")
-    )
-    if not api_key:
-        logger.error("错误: 请先在环境变量中设置 RERANK_API_KEY / EMBEDDING_API_KEY / DASHSCOPE_API_KEY")
-        return None
-
     # 官方文档中的API地址和模型名称
     url = os.getenv("RERANK_URL")
     # A missing URL is configuration, not a transient network failure. Do not
@@ -251,6 +241,20 @@ async def rerank_documents(query: str, documents: list, top_n=5):
         logger.warning('Rerank endpoint unavailable; preserving retrieval order without retry')
         return None
 
+    # Never forward a model credential to a different provider by default.
+    from urllib.parse import urlsplit
+    api_key = os.getenv("RERANK_API_KEY")
+    if not api_key:
+        target = urlsplit(url)
+        for base, key in (("EMBEDDING_BASE_URL", "EMBEDDING_API_KEY"), ("BASE_URL", "DASHSCOPE_API_KEY")):
+            source = urlsplit(os.getenv(base, ""))
+            if (target.scheme == source.scheme == "https" and target.hostname
+                    and target.netloc == source.netloc and os.getenv(key)):
+                api_key = os.environ[key]
+                break
+    if not api_key:
+        logger.warning("No same-origin Rerank credential; using retrieval order")
+        return None
     # 请求头
     headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
 

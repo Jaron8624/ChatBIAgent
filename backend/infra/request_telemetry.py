@@ -62,6 +62,22 @@ def metrics_authorized(headers):
                                ("Bearer " + expected).encode("utf-8"))
 
 
+def _route_template(scope):
+    path = getattr(scope.get("route"), "path", None)
+    if path:
+        return path
+    # Starlette can populate endpoint and router without FastAPI's route.
+    # Never fall back to the raw URL, which may contain user identifiers.
+    endpoint = scope.get("endpoint")
+    if endpoint is not None:
+        for route in getattr(scope.get("router"), "routes", ()):
+            if (getattr(route, "endpoint", None) is endpoint
+                    and getattr(route, "path_regex", None)
+                    and route.path_regex.fullmatch(scope.get("path", ""))):
+                return route.path
+    return "unmatched"
+
+
 class RequestTelemetryMiddleware:
     def __init__(self, app):
         self.app = app
@@ -119,14 +135,14 @@ class RequestTelemetryMiddleware:
                     disconnected = True
                     raise
                 finally:
-                    route = getattr(scope.get("route"), "path", None) or "unmatched"
+                    route = _route_template(scope)
                     session.root.tag("http.route", route)
                     session.root.tag("http.response.status_code", status)
                     if status >= 500 or not body_finished:
                         session.failed = True
         finally:
             if session.root is not None:
-                route = getattr(scope.get("route"), "path", None) or "unmatched"
+                route = _route_template(scope)
                 outcome = ("cancelled" if disconnected and not body_finished
                            else "error" if session.failed else "ok")
                 REQUESTS.labels(method, route, outcome).inc()

@@ -110,6 +110,22 @@ def _load_registry() -> Tuple[Dict[str, Dict[str, Any]], Dict[str, Dict[str, Any
 DOMAINS, TABLES = _load_registry()
 
 
+def enum_guidance(info):
+    """Only include explicitly approved small dictionaries on visible tables."""
+    raw = info.get("enum_values")
+    if not isinstance(raw, dict):
+        return ""
+    approved = {}
+    for field in info["columns"]:
+        values = raw.get(field)
+        if (isinstance(values, list) and 0 < len(values) <= 12
+                and all(isinstance(v, str) and re.fullmatch(r"[\w .-]{1,32}", v) for v in values)):
+            approved[field] = values
+            if len(approved) >= 4:
+                break
+    return "；枚举值（区分大小写）：" + json.dumps(approved, ensure_ascii=False) if approved else ""
+
+
 def query_catalog(query):
     """Resolve an explicitly named catalog to its governed query guidance."""
     for domain in DOMAINS.values():
@@ -320,7 +336,7 @@ class SchemaRetriever:
             score = dict(table_scores).get(table, 0.0)
             hits.append(SchemaHit(
                 "table", table, score,
-                "字段：" + ", ".join(info["columns"]) + "；Join：" + "；".join(info["joins"])))
+                "字段：" + ", ".join(info["columns"]) + "；Join：" + "；".join(info["joins"]) + enum_guidance(info)))
             for column in info["columns"]:
                 col_terms = set(_tokens(column)) | {column.lower()}
                 if col_terms & query_terms:

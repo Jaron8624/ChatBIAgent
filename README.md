@@ -25,7 +25,12 @@ NexusMind 的核心原则是：**能确定的，不交给概率。** 系统将�
 
 ```mermaid
 graph LR
-    Q["自然语言问题"] --> SL["SchemaLinker<br/>NL → IR"]
+    Q["自然语言问题"] --> S["Supervisor：识别任务"]
+    S --> SL["结构化问数：SchemaLinker"]
+    S --> A["ReAct：按需调用工具"]
+    A --> KB["检索知识库"]
+    A --> G
+    KB --> O
     SL --> R{"路由决策"}
     R -->|"指标命中"| SC["语义层<br/>确定性编译"]
     R -->|"复合问题"| CP["复合计划<br/>SQL 模板"]
@@ -49,7 +54,7 @@ graph LR
 
 | 高频方向 | 核心实现 | 可讲的价值 |
 |---|---|---|
-| 记忆系统 | 语义 / 情节 / 程序性三级长期记忆 + Redis 会话快照 + PostgreSQL 持久化 | 既保留稳定用户偏好，又不把一次性上下文无限塞进 Prompt |
+| 记忆系统 | 语义 / 情节 / 程序性三级长期记忆 + PostgreSQL 会话快照与 LangGraph 检查点 | 既保留稳定用户偏好，又不把一次性上下文无限塞进 Prompt |
 | 上下文工程 | 工具结果两级截断、近轮保留、压缩前 Transcript 归档到 `ContextStore`、`recall_context` 按关键词延迟加载 | 将上下文截断从“直接丢信息”改为“可检索的按需回忆” |
 | RAG + Rerank | 父子块切分、Milvus 稠密向量 + BM25 稀疏检索 + RRF 融合 + rerank | 兼顾召回率、关键词精确性与最终上下文完整度，并具备降级路径 |
 | Agent 编排 | LangGraph Supervisor / ReAct / Coordinator / Reflection | 简单问题走快速路径，工具复合问题走循环，跨域任务拆解后并行执行 |
@@ -64,7 +69,7 @@ graph LR
 
 ### 记忆系统：如何兼顾多轮连贯性和上下文成本？
 
-NexusMind 将短期与长期记忆拆开。短期对话由 Redis 检查点与最近轮次上下文保证连贯；长期信息则按语义记忆、情节记忆和程序性记忆分类沉淀到持久层，并按照语义相似度、时近性和重要性进行融合排序。这样“用户偏好的指标口径”可以跨会话复用，而一次性的 SQL 结果不会无边界占用上下文窗口。
+NexusMind 将短期与长期记忆拆开。短期对话由 持久化会话快照与最近轮次上下文保证连贯；长期信息则按语义记忆、情节记忆和程序性记忆分类沉淀到持久层，并按照语义相似度、时近性和重要性进行融合排序。这样“用户偏好的指标口径”可以跨会话复用，而一次性的 SQL 结果不会无边界占用上下文窗口。
 
 ### 上下文工程：超长工具结果如何避免丢失？
 
@@ -76,7 +81,17 @@ NexusMind 将短期与长期记忆拆开。短期对话由 Redis 检查点与最
 
 ### Agent 编排：为什么不只用一个 ReAct Agent？
 
-单 Agent 适合轻量工具调用，但复杂任务会出现无谓循环、上下文膨胀和工具选择混乱。系统用 Supervisor 做首层路由：直接查询走快速链路；“顺便 / 同时 / 还有”等复合工具需求进入 ReAct 循环；业务、知识、历史等多个模块同时涉及时，Coordinator 用更强模型拆解子任务并行派发；最终 Reflection 对低质量答案请求 Advisor 给出定向改进建议，而不是盲目重试。
+“统计订单数和评价数”可以分别执行，两份结果齐了再汇总。“先找销量第一的品类，再查它的退货率”需要上一步的结果。Supervisor 对独立步骤优先采用 Coordinator，对有依赖的步骤采用 ReAct。单一计数能通过语义编译、条件核对和结果校验时可以直接返回。需要审核的回答先核对工具证据，再决定是否展示。
+
+### 如何复测
+
+这些脚本需要隔离的测试环境。真实模型和向量服务可能产生费用。不要在生产环境开启演示身份。
+
+* 在仓库根目录执行 `python -m unittest discover -s tests`。准备数据的命令为 `python scripts/prepare_test_data.py`。
+* `python scripts/verify_agent_variants.py multi multi.jsonl` 通过本地 HTTP 流式接口发问，并从会话快照取出 SQL 在只读数据库重放。换成 `single` 和新的输出文件即可对比单 Agent。两题是同一组指标的不同问法。`library` 使用临时创建的借阅库。
+* `field` 使用 [Penguins CSV](https://raw.githubusercontent.com/mwaskom/seaborn-data/master/penguins.csv)。先将环境变量 `PENGUINS_CSV` 指向下载的文件。脚本核对哈希，只把公开分类字段的去重值写入测试编目。自有数据库可以在注册表中按表配置 `enum_values`，例如 `{"status":["OPEN","CLOSED"]}`。只填写已批准公开的字典，避免个人信息。
+* `python scripts/eval_reflection.py unused review.jsonl --blind` 在已配置 DeepSeek 的环境中复跑八条固定审核题。完整脚本还支持 `--holdout` 和独立验证过的问数样本。这些题已用于调试，后续仅作回归。GitHub Actions 的手动审核任务只在 main 分支运行，需要环境 `model-evaluation` 及密钥 `DEEPSEEK_API_KEY`。模型服务错误或判定不符都会令任务失败。
+* `verify_rag_layers.py` 需要 PostgreSQL、Milvus、Embedding 和对话模型。未配置重排服务时保留召回顺序。跨服务商使用重排时需单独设置 `RERANK_API_KEY`。记忆和规则晋升实验分别使用 `verify_managed_memory_runtime.py` 和 `verify_governance_runtime.py`。
 
 ### MCP 与 Skills：如何支持外部能力扩展？
 
@@ -96,7 +111,13 @@ EX 只回答“最终结果是否正确”，无法说明错误发生在哪里�
 
 ## 可量化结果
 
-### 四套独立评测
+### 评测口径
+
+下表是历史 SQL 评测快照。EX 比较查询结果，不能说明用户是否拿到了正确回答。完整问数评测还要检查本轮工具实际返回值、独立 SQL 的结果和流式最终回答。超时、拒答、缺少执行证据都算失败。
+
+Northwind 回归集有两组。标量组检查基本计数和并发，关联组检查多表筛选、时间范围、分组与去重。例如按上级区域 Region 和按销售辖区 Territory 统计员工时，必须选用不同字段。这些题已经用于调试，不能代替陌生数据库测试。
+
+### 历史 SQL 评测
 
 | 评测集 | 题数 | EX | 覆盖目标 |
 |---|---:|---:|---|
@@ -157,7 +178,7 @@ SQL Guard 分为三层：静态阶段用 `sqlglot` 解析 AST，拒绝写操作�
 | 后端 | Python + FastAPI + LangChain / LangGraph |
 | 前端 | Vite + React 19 + TypeScript + ECharts |
 | SQL 基础设施 | SQLite ATTACH 跨库查询 + sqlglot 26.33.0 |
-| 检索与记忆 | Milvus、BM25 稀疏检索、RRF 融合、rerank、Redis、PostgreSQL |
+| 检索与记忆 | Milvus、BM25 稀疏检索、RRF 融合、rerank、PostgreSQL |
 | 工程规模 | 12 个 ChatBI 核心模块、4 组评测脚本、34 项回归测试 |
 
 ## 项目结构
@@ -192,8 +213,8 @@ NexusMind/
 要求 Python 3.12+、Node.js 20+；如需运行完整 RAG、记忆和多智能体服务，还需 Docker Compose。
 
 ```bash
-git clone https://github.com/Dreamt0511/NexusMind.git
-cd NexusMind
+git clone https://github.com/Jaron8624/ChatBIAgent.git
+cd ChatBIAgent
 
 python3 -m venv .venv
 source .venv/bin/activate
@@ -221,6 +242,10 @@ DASHSCOPE_API_KEY=your_api_key
 BASE_URL=https://api.deepseek.com/v1
 AGENT_BASE_MODEL=deepseek-chat
 
+# 开启图检查点时需配置 PostgreSQL 和加密密钥。以下密钥分别生成，不能直接使用示例值。
+GRAPH_CHECKPOINT_ENABLED=true
+GRAPH_CHECKPOINT_FERNET_KEY=your_generated_checkpoint_key
+GRAPH_CHECKPOINT_POOL_SIZE=10
 # 上下文原文存档使用 Fernet 加密。生成密钥后只放在本地 .env 或密钥管理服务中。
 # python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
 CONTEXT_STORE_FERNET_KEY=your_generated_fernet_key
@@ -239,7 +264,7 @@ NEXUSMIND_ALLOW_HEADER_IDENTITY=false
 ```
 
 本地身份选择器只有在本地 `.env` 中将 `NEXUSMIND_ALLOW_HEADER_IDENTITY` 设为 `true` 后才会生效；部署环境不要用浏览器请求头作为登录身份。
-上下文存档密钥不要提交到 Git。未配置密钥时，系统会拒绝存档原文；匿名访客的会话也不会写入 Redis。
+上下文存档密钥不要提交到 Git。未配置密钥时，系统会拒绝存档原文。
 
 ### 2. 启动后端与前端
 
@@ -260,7 +285,7 @@ npm run dev
 
 ### 3. 使用 Docker 启动完整基础设施（可选）
 
-Docker Compose 会启动 Milvus、etcd、MinIO、PostgreSQL、Redis 与 FastAPI 后端。
+默认 Compose 包含 PostgreSQL、etcd、MinIO、Milvus、数据库迁移任务、后台 worker、FastAPI 和前端。迁移任务成功退出是正常现象。前端入口为 http://127.0.0.1:5173，检查就绪状态时，经前端访问 /api/health/ready，直连后端访问 /health/ready。
 
 ```bash
 docker compose up -d
@@ -269,7 +294,25 @@ docker compose ps
 
 ## 运行评测
 
-所有评测脚本输出原始 JSON 到 `docs/`，便于复核每一个问题的 Gold SQL、Agent SQL、执行结果与字段级指标。
+### 会话恢复与并发
+
+聊天记录保存可见问答，图检查点保存可恢复的执行状态。事件回放可以从选定位置新建会话，未完成的工具只显示状态，不会把父会话的执行权限或未完成操作带进分支。
+
+每个后端进程默认给检查点分配 10 个 PostgreSQL 连接。执行锁占用时间较长，最多使用 5 个；快照锁最多使用 2 个；其余 3 个留给读写。这个上限不包括其他业务连接池。部署多个实例时应合计预算。
+
+在隔离测试库中运行 `python scripts/verify_checkpoint_capacity.py`，需要建临时 schema 的权限。它会验证并发保存、同会话互斥、取消后再次获取锁及检查点重载，不会调用模型。
+
+### 订单状态与直答
+
+模型生成的问数结论、ReAct 回答和知识库检索回答先暂存正文和图表。审核通过后再发送，审核拒绝时只发送核验提示。进度事件仍可见，但首段答案要等审核结束。已经过确定性校验的快捷计数不需要再次生成。
+
+使用 `python scripts/replay_review.py <已验证的标量评测.jsonl>` 检查发布行为。脚本对同一批题分别指定通过和拒绝，检查正文、图表与最终回答是否一致。这个回放不能衡量审核模型的误拒率。
+
+例如用户只问已送达订单数，查询计划却没有状态筛选。即使 SQL 能执行，结果也不应直接展示。系统在执行前核对问题和计划，缺失、错用或额外添加状态时，退出计数快捷路径。
+
+在已配置 Olist 的后端环境运行 `python scripts/verify_count_review.py`。脚本将五种问题与五种筛选计划交叉组合。正确计划应返回与独立 SQL 一致的计数，错误计划应在执行前退出。该测试不评估后续模型能否纠正答案。
+
+离线 SQL 评测与整套 Agent 的端到端评测分开统计。前者核对查询结果，后者还要求流式请求正常结束并给出正确答案。保留超时、未执行和拒答样本。使用过的修复题只作回归，不作为陌生数据库泛化成绩。
 
 ```bash
 # 进入项目根目录，确保 .env 中已配置 LLM
