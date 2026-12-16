@@ -1073,7 +1073,7 @@ class Orchestrator:
                     "compile_status": "llm_fallback", "plan_steps": [], "previous_tool_evidence": []})
                 events = fallback.get("tool_events") or []
                 evidence = [record for event in events if (record := successful_sql(event))]
-                return {"result": json.dumps(evidence, ensure_ascii=False) if evidence else "[未取得 SQL 查询结果]",
+                return {"result": json.dumps(evidence, ensure_ascii=False) if evidence else "",
                         "tool_events": events}
 
             async def schema_worker(_query: str) -> str:
@@ -1126,7 +1126,11 @@ class Orchestrator:
             # 按行过滤只保留工具名开头的行（评测层依赖该格式提取工具名）
             import re as _re
             mcp_lines, rag_parts, mem_parts = [], [], []
+            statuses = [o.get("status", "success") for o in outcomes]
+            failures = sum(status in {"failed", "unavailable"} for status in statuses)
             for o in outcomes:
+                if o.get("status") in {"failed", "unavailable"}:
+                    continue
                 tag = f"[{o['worker']} | {o['query']}]"
                 if o["worker"] == "data_worker":
                     # Preserve multiline JSON and bind evidence to its subtask.
@@ -1137,14 +1141,15 @@ class Orchestrator:
                     mem_parts.append(f"{tag}\n{o['result']}")
 
             latency = (time.time() - start) * 1000
-            self.monitor.record("coordinator", latency, True, tokens=0)
+            self.monitor.record("coordinator", latency, failures == 0, tokens=0)
             logger.info(
                 f"Coordinator 并行执行完成 ({latency:.0f}ms, "
                 f"{len(outcomes)} 个子任务)"
             )
             latency = (time.time() - start) * 1000
-            await self._emit(state.get("session_id", ""), "node_complete", {"node": "coordinate", "latency_ms": round(latency, 1), "subtasks": len(outcomes)})
+            await self._emit(state.get("session_id", ""), "node_complete", {"node": "coordinate", "latency_ms": round(latency, 1), "subtasks": len(outcomes), "child_statuses": statuses})
             return {
+                **({"error_info": "coordinator_incomplete"} if failures else {}),
                 "mcp_results": mcp_lines,
                 "rag_result": "\n\n".join(rag_parts),
                 "memory_result": "\n\n".join(mem_parts),
@@ -1798,7 +1803,8 @@ class Orchestrator:
             ctx = await run_blocking(governance.context, tenant_id or 'default', user_id,
                                      domain_id, project_id, session_id)
         knowledge_base_id = knowledge_base(ctx, knowledge_base_id)
-        with business_context(ctx):
+        from infra.lifecycle import phase
+        with business_context(ctx), phase("session_turn") as finish:
             selected = []
             if not self._safety_policy(query):
                 from governance.retrieval import recall_rules
@@ -1812,6 +1818,8 @@ class Orchestrator:
                     messages, on_event, tenant_id, memory_sources, start_guard, claim_inbox)
             finally:
                 _stream_callback.reset(callback_token)
+            if result.get('error_info'):
+                finish('failed')
             result['business_domain'] = ctx.domain
             result['policy_hash'] = ctx.policy_hash
             result['governed_rules_used'] = [r['rule_id'] for r in selected]

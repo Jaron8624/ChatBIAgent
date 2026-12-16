@@ -192,6 +192,7 @@ class Tracer:
 class RequestTrace(Tracer):
     def __init__(self):
         super().__init__()
+        self.lifecycle_counts = {}
         self.root, self.first_answer_ms, self.failed, self.dropped_spans = None, None, False, 0
 
     @contextmanager
@@ -240,6 +241,8 @@ class RequestTrace(Tracer):
 
     def attach(self, result):
         if isinstance(result, dict):
+            if self.lifecycle_counts:
+                result["lifecycle_counts"] = dict(self.lifecycle_counts)
             result.update(trace_id=self.root.trace_id, spans=self.get_all_spans(),
                           otel_trace=self.to_otel(), latency_ms=self.root.to_dict()["duration"])
             if self.first_answer_ms is not None:

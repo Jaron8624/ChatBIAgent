@@ -139,6 +139,8 @@ class UsageCallback(BaseCallbackHandler):
         self._lock = threading.Lock()
 
     def _start(self, serialized, run_id, kwargs):
+        from infra.lifecycle import model_event
+        model_event(run_id, "start")
         from infra.tracing import current_trace
         session = current_trace()
         if session is None:
@@ -181,6 +183,10 @@ class UsageCallback(BaseCallbackHandler):
             LLM_TTFT.observe(run["first"] / 1000, exemplar={"trace_id": run["span"].trace_id})
 
     def _finish(self, run_id, usage=None, error=None):
+        import asyncio
+        from infra.lifecycle import model_event
+        model_event(run_id, "cancelled" if isinstance(error, asyncio.CancelledError)
+                    else "failed" if error is not None else "success")
         from infra.telemetry_metrics import LLM_CALLS, LLM_TOKENS
         with self._lock:
             run = self._runs.pop(str(run_id), None)

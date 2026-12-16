@@ -183,27 +183,39 @@ async def run_parallel_subtasks(
     save_slot = asyncio.Lock()
 
     async def _run_one(index: int, sub: Dict[str, str]) -> Dict[str, Any]:
-        checkpoint_id = f"{thread_id}:child:{index}"
-        if checkpoints:
-            saved = await checkpoints.load_session_snapshot(checkpoint_id)
-            if saved:
-                if saved.get("worker") != sub["worker"] or saved.get("query") != sub["query"]:
-                    raise ValueError("coordinator_child_checkpoint_mismatch")
-                return saved
-        worker, q = sub["worker"], sub["query"]
-        fn = executors.get(worker)
-        if fn is None:
-            return {**sub, "result": f"[无可用 {worker} 执行器]"}
-        try:
-            result = await fn(q)
-        except Exception as e:
-            return {**sub, "result": f"[执行失败: {e}]"}
-        outcome = {**sub, **result} if isinstance(result, dict) else {**sub, "result": result}
-        if checkpoints:
-            async with save_slot:
-                if not await checkpoints.save_session_snapshot(checkpoint_id, outcome):
-                    raise RuntimeError("coordinator_child_checkpoint_not_saved")
-        return outcome
+        from infra.lifecycle import phase
+        with phase("subtask", index) as finish:
+            checkpoint_id = f"{thread_id}:child:{index}"
+            if checkpoints:
+                saved = await checkpoints.load_session_snapshot(checkpoint_id)
+                if saved:
+                    if saved.get("worker") != sub["worker"] or saved.get("query") != sub["query"]:
+                        raise ValueError("coordinator_child_checkpoint_mismatch")
+                    if (saved.get("status") in {None, "success"} and saved.get("result")
+                            and not str(saved["result"]).startswith(("[执行失败:", "[未取得 SQL 查询结果]"))):
+                        finish("restored")
+                        return {**saved, "status": "restored"}
+            worker, q = sub["worker"], sub["query"]
+            fn = executors.get(worker)
+            if fn is None:
+                finish("unavailable")
+                return {**sub, "status": "unavailable", "result": ""}
+            try:
+                result = await fn(q)
+            except Exception:
+                finish("failed")
+                return {**sub, "status": "failed", "result": ""}
+            outcome = {**sub, **result} if isinstance(result, dict) else {**sub, "result": result}
+            outcome.update(worker=worker, query=q)
+            if outcome.get("status") in {"failed", "error", "unavailable"} or not outcome.get("result"):
+                finish("failed")
+                return {**outcome, "status": "failed", "result": ""}
+            outcome["status"] = "success"
+            if checkpoints:
+                async with save_slot:
+                    if not await checkpoints.save_session_snapshot(checkpoint_id, outcome):
+                        raise RuntimeError("coordinator_child_checkpoint_not_saved")
+            return outcome
 
     tasks = [asyncio.create_task(_run_one(index, sub)) for index, sub in enumerate(subtasks)]
     try:
