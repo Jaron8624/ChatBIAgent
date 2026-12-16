@@ -56,11 +56,11 @@ def knowledge_base(ctx, requested=None):
 def validate_checkpoint(values, ctx):
     if not ctx:
         return
-    if ctx.domain != "default" and not values.get("business_domain"):
+    if (ctx.domain != "default" or getattr(ctx, "project", "")) and not values.get("business_domain"):
         raise PermissionError("ungoverned_checkpoint_restart_required")
     if values.get("business_domain") not in {None, ctx.domain}:
         raise PermissionError("checkpoint_business_domain_mismatch")
-    if ctx.domain != "default" and not values.get("policy_hash"):
+    if (ctx.domain != "default" or getattr(ctx, "project", "")) and not values.get("policy_hash"):
         raise PermissionError("ungoverned_checkpoint_restart_required")
     if values.get("policy_hash") and values["policy_hash"] != ctx.policy_hash:
         raise PermissionError("business_policy_changed_restart_required")
@@ -87,8 +87,9 @@ def merge(parent, child):
         "retrieval_weights",
     ):
         result[key] = {**parent.get(key, {}), **child.get(key, {})}
-    for key in ("forbidden_operations", "planning_rules"):
-        result[key] = list(dict.fromkeys(parent.get(key, []) + child.get(key, [])))
+    for key in ("forbidden_operations", "planning_rules", "denied_tools"):
+        if key != "denied_tools" or key in parent or key in child:
+            result[key] = list(dict.fromkeys(parent.get(key, []) + child.get(key, [])))
     if "allowed_tables" in parent and "allowed_tables" in child:
         result["allowed_tables"] = sorted(
             set(parent["allowed_tables"]) & set(child["allowed_tables"])
@@ -134,6 +135,7 @@ def validate(policy):
         "allowed_knowledge_bases",
         "forbidden_operations",
         "planning_rules",
+        "denied_tools",
     ):
         if key in policy and (
             not isinstance(policy[key], list)
@@ -183,19 +185,31 @@ def resolve(domain="default", project="", override=None):
     config = _configuration()
     if domain not in config["domains"] and override is None:
         raise PermissionError("unknown_business_domain")
-    result = merge(config["global"], config["domains"].get(domain, {}))
+    # Never serialize a directory of sibling projects into a model prompt.
+    base = config["domains"].get(domain, {})
+    overrides = {} if override is None else override
+    validate(overrides)
+
+    def without_projects(layer):
+        validate(layer)
+        return {k: v for k, v in layer.items() if k != "projects"}
+
+    result = merge(without_projects(config["global"]), without_projects(base))
+    directories = [layer.get("projects", {}) for layer in (config, base, overrides)]
+    if any(not isinstance(directory, dict) for directory in directories):
+        raise ValueError("invalid_project_directory")
     if project:
-        if project not in config.get("projects", {}) and not (override or {}).get(
-            "projects", {}
-        ).get(project):
+        if not any(project in directory for directory in directories):
             raise PermissionError("unknown_domain_project")
-        result = merge(result, config.get("projects", {}).get(project, {}))
+        for directory in directories[:2]:
+            result = merge(result, without_projects(directory.get(project, {})))
     if override:
-        result = merge(result, {k: v for k, v in override.items() if k != "projects"})
+        result = merge(result, without_projects(override))
         if project:
-            result = merge(result, override.get("projects", {}).get(project, {}))
+            result = merge(result, without_projects(directories[2].get(project, {})))
+    identity = [domain, project, result] if project else result
     digest = hashlib.sha256(
-        json.dumps(result, sort_keys=True, ensure_ascii=False).encode()
+        json.dumps(identity, sort_keys=True, ensure_ascii=False).encode()
     ).hexdigest()
     return copy.deepcopy(result), digest
 

@@ -159,3 +159,67 @@ class ToolControls(unittest.IsolatedAsyncioTestCase):
         self.assertIn("error", reply)
         self.assertFalse(server._approvals.pending)
         self.handler.assert_not_awaited()
+
+    async def test_hook_failure_is_asymmetric(self):
+        def broken(event):
+            raise ValueError("failure")
+        server = self.server
+        server.register_tool(ToolDefinition("lookup", "", {}, handler=self.handler))
+        server.add_hook("after", broken)
+        self.assertIn("result", await server.call_tool("lookup", {}))
+        server.add_hook("before", broken)
+        self.assertIn("error", await server.call_tool("lookup", {}))
+        self.handler.assert_awaited_once()
+
+    async def test_pre_hook_cannot_replace_approval(self):
+        seen = []
+        self.server.add_hook("before", lambda event: True)
+        self.server.add_hook("after", seen.append)
+        await self.server.call_tool(self.name, {"secret": "private"})
+        await self.ticket()
+        self.assertEqual([e.status for e in seen], ["denied", "awaiting_approval"])
+        self.assertNotIn("private", str(seen))
+        self.handler.assert_not_awaited()
+
+    async def test_parallel_project_policies(self):
+        from governance import policy
+        from governance.context import BusinessContext, business_context
+        config = {"global": {"denied_tools": ["global"]}, "domains": {"sales": {
+            "projects": {"a": {"denied_tools": ["lookup"], "planning_rules": ["only-a"]},
+                         "b": {"planning_rules": ["only-b"]}}}}}
+        self.server.register_tool(ToolDefinition("lookup", "", {}, handler=self.handler))
+        async def run(project):
+            rules, digest = policy.resolve("sales", project)
+            ctx = BusinessContext(domain="sales", project=project, policy=rules, policy_hash=digest)
+            with business_context(ctx):
+                await asyncio.sleep(0)
+                visible = [t["name"] for t in self.server.list_tools()["result"]["tools"]]
+                self.assertIn("global", rules["denied_tools"])
+                self.assertEqual("lookup" in visible, project == "b")
+                return policy.prompt(ctx), await self.server.call_tool("lookup", {})
+        with patch.object(policy, "_configuration", return_value=config):
+            a, b = await asyncio.gather(run("a"), run("b"))
+            self.assertNotIn("only-b", a[0])
+            self.assertNotIn("only-a", b[0])
+            self.assertIn("only-b", b[0])
+            self.assertIn("error", a[1])
+            self.assertIn("result", b[1])
+            self.assertNotIn("projects", policy.resolve("sales")[0])
+            with self.assertRaises(PermissionError):
+                policy.resolve("sales", "missing")
+        self.handler.assert_awaited_once()
+
+    def test_project_checkpoint_scope_and_sibling_changes(self):
+        from governance import policy
+        from governance.context import BusinessContext
+        config = {"global": {}, "domains": {"default": {"projects": {"x": {}, "y": {}}}}}
+        with patch.object(policy, "_configuration", return_value=config):
+            _, initial = policy.resolve("default", "x")
+            _, other = policy.resolve("default", "y")
+            config["domains"]["default"]["projects"]["y"]["planning_rules"] = ["changed"]
+            self.assertEqual(policy.resolve("default", "x")[1], initial)
+            ctx = BusinessContext(project="x", policy_hash=initial)
+            for checkpoint in ({}, {"business_domain": "default", "policy_hash": other}):
+                with self.assertRaises(PermissionError):
+                    policy.validate_checkpoint(checkpoint, ctx)
+            policy.validate_checkpoint({"business_domain": "default", "policy_hash": initial}, ctx)

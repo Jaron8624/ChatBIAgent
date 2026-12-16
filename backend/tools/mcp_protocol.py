@@ -36,6 +36,14 @@ logger = logging.getLogger(__name__)
 load_dotenv()
 
 
+@dataclass(frozen=True, slots=True)
+class ToolEvent:
+    name: str
+    side_effect: str
+    status: str
+    duration_ms: float
+
+
 class ExternalToolTimeout(RuntimeError):
     """Transport deadline elapsed without a confirmed result."""
 
@@ -86,12 +94,34 @@ class MCPToolServer:
         self._tools: Dict[str, ToolDefinition] = {}
         self._tool_revisions: Dict[str, int] = {}
         self._last_revision = 0
+        self._before_hooks = []
+        self._after_hooks = []
         self._approvals = ToolApprovals()
         self._call_log = deque(maxlen=256)
         self._denied = tuple(x.strip() for x in os.getenv("MCP_DENIED_TOOLS", "").split(",") if x.strip())
         self._timeout = float(os.getenv("MCP_CALL_TIMEOUT", "30"))
         if not math.isfinite(self._timeout) or self._timeout <= 0:
             raise ValueError("MCP_CALL_TIMEOUT must be finite and positive")
+
+    def add_hook(self, phase, callback):
+        """Trusted, nonblocking local callbacks. Only explicit True allows dispatch."""
+        if phase not in ("before", "after") or not callable(callback) or inspect.iscoroutinefunction(callback):
+            raise ValueError("invalid_tool_hook")
+        hooks = self._before_hooks if phase == "before" else self._after_hooks
+        if callback not in hooks:
+            hooks.append(callback)
+
+    @staticmethod
+    def _notify(callback, event):
+        try:
+            decision = callback(event)
+            if inspect.iscoroutine(decision):
+                decision.close()
+                raise TypeError("async_tool_hook")
+            return decision is True
+        except Exception as exc:
+            logger.warning("MCP hook failed (%s)", type(exc).__name__)
+            return False
 
     def register_tool(self, tool: ToolDefinition):
         """注册工具"""
@@ -122,7 +152,10 @@ class MCPToolServer:
 
     def _available(self, tool):
         from infra.session_inbox import background_dispatch
-        if any(fnmatchcase(tool.name, pattern) for pattern in self._denied):
+        from governance.context import current
+        business = current()
+        patterns = business.policy.get("denied_tools", ()) if business else ()
+        if any(fnmatchcase(tool.name, pattern) for pattern in (*self._denied, *patterns)):
             return False
         return tenant_allowed(tool.plugin_tenants) and (
             not background_dispatch.get() or tool.side_effect == "read_only"
@@ -193,6 +226,14 @@ class MCPToolServer:
                 status = "invalid"
                 return self._error(-32602, "invalid_tool_arguments")
 
+            revision = self._tool_revisions[name]
+            event = ToolEvent(name, tool.side_effect, "before", 0)
+            if not all(self._notify(hook, event) for hook in tuple(self._before_hooks)):
+                status = "blocked"
+                return self._error(-32014, "tool_hook_denied")
+            if self._tool_revisions.get(name) != revision or not self._available(tool):
+                status = "stale"
+                return self._error(-32010, "tool_registration_changed")
             if approval_token is not None and not self._approvals.required(name):
                 status = "denied"
                 return self._error(-32013, "invalid_or_expired_approval")
@@ -200,7 +241,6 @@ class MCPToolServer:
                 status = "denied"
                 if not reviewer:
                     return self._error(-32012, "approval_required")
-                revision = self._tool_revisions[name]
                 contract = [tool.input_schema, tool.description, tool.category, tool.side_effect,
                             tool.plugin_tenants, self._denied, self._approvals.patterns]
                 async with asyncio.timeout(10):
@@ -262,10 +302,15 @@ class MCPToolServer:
         finally:
             if active_span:
                 active_span.tag("tool.outcome", status)
+            duration = round((time.perf_counter() - started) * 1000, 3)
+            event = ToolEvent(tool.name if tool else "unknown", tool.side_effect if tool else "unknown",
+                              status, duration)
+            for hook in tuple(self._after_hooks):
+                self._notify(hook, event)
             self._call_log.append({
                 "tool": tool.name if tool else "unknown",
                 "timestamp": time.time(),
-                "duration_ms": round((time.perf_counter() - started) * 1000, 3),
+                "duration_ms": duration,
                 "status": status,
             })
 
