@@ -127,6 +127,23 @@ class PostgreSQLParentClient:
 
         self._singleton_initialized = True
 
+    async def _connect_pool(self):
+        # Compose can report a running container before PostgreSQL accepts connections.
+        # Keep the retry inside the startup lock and outside schema changes.
+        for delay in (0.25, 0.5, 1, 2, 4, None):
+            try:
+                if self.auto_create_db and os.getenv("NEXUSMIND_ENV") != "production":
+                    await ensure_database_exists(self.dsn)
+                return await asyncpg.create_pool(
+                    self.dsn, min_size=self.min_size, max_size=self.max_size,
+                    command_timeout=60, server_settings={"timezone": "Asia/Shanghai"},
+                )
+            except (asyncpg.CannotConnectNowError, ConnectionRefusedError):
+                if delay is None:
+                    raise
+                logger.warning("PostgreSQL not ready, retrying in %ss", delay)
+                await asyncio.sleep(delay)
+
     async def init_pool(self) -> None:
         """初始化连接池并创建表（只执行一次）"""
         if self._pool_initialized:
@@ -137,18 +154,7 @@ class PostgreSQLParentClient:
                 return
 
             try:
-                if self.auto_create_db and os.getenv("NEXUSMIND_ENV") != "production":
-                    await ensure_database_exists(self.dsn)
-
-                self.pool = await asyncpg.create_pool(
-                    self.dsn,
-                    min_size=self.min_size,
-                    max_size=self.max_size,
-                    command_timeout=60,
-                    server_settings={
-                        "timezone": "Asia/Shanghai"
-                    },  # 设置会话时区为北京时间
-                )
+                self.pool = await self._connect_pool()
 
                 async with self.pool.acquire() as conn:
                     if (os.getenv("NEXUSMIND_ENV") == "production"

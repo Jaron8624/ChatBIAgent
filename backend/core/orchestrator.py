@@ -1213,9 +1213,15 @@ class Orchestrator:
                 tenant_id=state.get("tenant_id", "default"),
             )
             latency = (time.time() - start) * 1000
-            self.monitor.record("mcp_tools", latency, True, tokens=0)
-            await self._emit(state.get("session_id", ""), "node_complete", {"node": "mcp_tools", "latency_ms": round(latency, 1), "tools_called": len(results)})
-            return {"mcp_results": results, "tool_events": list(getattr(self.mcp_router, "last_tool_events", []))}
+            events = list(getattr(self.mcp_router, "last_tool_events", []))
+            failures = sum(event.get("status") != "success" for event in events)
+            self.monitor.record("mcp_tools", latency, bool(results) and not failures, tokens=0)
+            await self._emit(state.get("session_id", ""), "node_complete", {
+                "node": "mcp_tools", "latency_ms": round(latency, 1),
+                "tools_called": len(events), "tools_failed": failures,
+            })
+            return {"mcp_results": results, "tool_events": events,
+                    **({"error_info": "all_tool_calls_failed"} if failures and not results else {})}
         except Exception as e:
             latency = (time.time() - start) * 1000
             self.monitor.record("mcp_tools", latency, False, tokens=0)

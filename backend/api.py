@@ -1045,7 +1045,9 @@ async def list_mcp_tools(
     orchestrator = get_orchestrator()
     await orchestrator._load_external_mcp_pool()
     with plugin_console_scope(user_info["user_id"], user_info["tenant_id"]):
-        tools = orchestrator.mcp_server.list_tools()
+        tools = orchestrator.mcp_server.list_tools(
+            show_restricted=get_access_controller().has_permission(user_info["role"], Permission.EXECUTE_DANGEROUS)
+        )
     return {
         "success": True,
         "tools": tools.get("result", {}).get("tools", []),
@@ -1063,25 +1065,31 @@ async def call_mcp_tool(
     except Exception:
         raise HTTPException(status_code=400, detail="请求体必须是 JSON")
 
-    name = body.get("name", "")
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="请求体必须是对象")
+    name = body.get("name")
     arguments = body.get("arguments", {})
-
-    if not name:
-        raise HTTPException(status_code=400, detail="name 不能为空")
+    if not isinstance(name, str) or not name.strip() or not isinstance(arguments, dict):
+        raise HTTPException(status_code=400, detail="需要工具名和对象类型的参数")
 
     orchestrator = get_orchestrator()
     from tools.mcp_plugins import plugin_console_scope
     try:
         await orchestrator._load_external_mcp_pool()
         with plugin_console_scope(user_info["user_id"], user_info["tenant_id"]):
-            result = await orchestrator.mcp_server.call_tool(name, arguments)
+            reviewer = None
+            if get_access_controller().has_permission(user_info["role"], Permission.EXECUTE_DANGEROUS):
+                reviewer = (user_info["tenant_id"], user_info["user_id"])
+            result = await orchestrator.mcp_server.call_tool(
+                name, arguments, reviewer=reviewer, approval_token=body.get("approval_token")
+            )
         return {
-            "success": "error" not in result,
+            "success": "error" not in result and not result["result"]["isError"],
             "result": result.get("result", {}),
             "error": result.get("error"),
         }
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"工具调用失败: {str(e)}")
+    except Exception:
+        raise HTTPException(status_code=500, detail="工具调用失败") from None
 
 
 # ==================== 新增：意图识别接口 ====================

@@ -112,15 +112,25 @@ export default function McpView() {
     setResult('')
     try {
       const args = JSON.parse(argsText)
-      const r = await api.post<{ result: unknown; error?: unknown }>('/mcp/tools/call', {
-        name: selected.name,
-        arguments: args,
-      })
+      const invoke = (approval_token?: string) =>
+        api.post<{ result: unknown; error?: { ticket?: string } }>('/mcp/tools/call', {
+          name: selected.name, arguments: args, approval_token,
+        })
+      let r = await invoke()
+      const ticket = r.error?.ticket
+      if (ticket) {
+        if (!window.confirm(`仅允许本次调用 ${selected.name}？\n请核对参数\n${JSON.stringify(args, null, 2)}`)) {
+          setResult('已取消，工具未执行')
+          return
+        }
+        r = await invoke(ticket)
+      }
       setResult(JSON.stringify(r, null, 2))
     } catch (e) {
-      setResult(`❌ ${(e as Error).message}`)
+      setResult((e as Error).message)
+    } finally {
+      setCalling(false)
     }
-    setCalling(false)
   }
 
   if (error) return <div className="error-text">加载失败：{error}</div>

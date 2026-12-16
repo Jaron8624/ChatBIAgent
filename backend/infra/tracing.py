@@ -86,7 +86,7 @@ def safe_attributes(values):
     allowed = {"layer", "stage", "iteration", "http.request.method", "http.route",
                "http.response.status_code", "gen_ai.request.model", "gen_ai.response.model",
                "gen_ai.usage.input_tokens", "gen_ai.usage.output_tokens", "llm.ttft_ms",
-               "tool.name", "tool.category", "tool.side_effect", "result.status",
+               "tool.name", "tool.category", "tool.side_effect", "tool.outcome", "result.status",
                "error.type", "request.ttft_ms", "trace.dropped_spans", "release.mode"}
     return {str(k): v for k, v in (values or {}).items()
             if k in allowed and isinstance(v, (str, int, float, bool))

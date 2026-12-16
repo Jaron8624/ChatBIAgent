@@ -26,6 +26,7 @@ class MCPPlugin(BaseModel):
     enabled: bool = False
     tenants: tuple[str, ...]
     tools: tuple[str, ...]
+    parallel_reads: tuple[str, ...] = ()
 
     @model_validator(mode="after")
     def validate_scope(self):
@@ -34,6 +35,8 @@ class MCPPlugin(BaseModel):
         for name in (*self.tenants, *self.tools):
             if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,159}", name):
                 raise ValueError("invalid plugin scope entry")
+        if not set(self.parallel_reads).issubset(self.tools):
+            raise ValueError("parallel_reads must be allowed tools")
         return self
 
 

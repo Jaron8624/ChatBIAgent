@@ -13,6 +13,8 @@ MCP (Model Context Protocol) 工具协议实现
 
 import os
 from copy import deepcopy
+from collections import deque
+from fnmatch import fnmatchcase
 import json
 import inspect
 import math
@@ -27,10 +29,15 @@ from dotenv import load_dotenv
 from langchain_openai import ChatOpenAI  # noqa: F401 保留，便于回退 LLM_PROVIDER
 from infra.llm_provider import create_chat_model
 from infra.tracing import traced_operation
+from tools.tool_approvals import ToolApprovals
 from tools.mcp_plugins import configured_plugins, tenant_allowed
 
 logger = logging.getLogger(__name__)
 load_dotenv()
+
+
+class ExternalToolTimeout(RuntimeError):
+    """Transport deadline elapsed without a confirmed result."""
 
 
 @dataclass
@@ -79,7 +86,12 @@ class MCPToolServer:
         self._tools: Dict[str, ToolDefinition] = {}
         self._tool_revisions: Dict[str, int] = {}
         self._last_revision = 0
-        self._call_log: List[Dict] = []
+        self._approvals = ToolApprovals()
+        self._call_log = deque(maxlen=256)
+        self._denied = tuple(x.strip() for x in os.getenv("MCP_DENIED_TOOLS", "").split(",") if x.strip())
+        self._timeout = float(os.getenv("MCP_CALL_TIMEOUT", "30"))
+        if not math.isfinite(self._timeout) or self._timeout <= 0:
+            raise ValueError("MCP_CALL_TIMEOUT must be finite and positive")
 
     def register_tool(self, tool: ToolDefinition):
         """注册工具"""
@@ -108,14 +120,15 @@ class MCPToolServer:
             return func
         return decorator
 
-    @staticmethod
-    def _available(tool):
+    def _available(self, tool):
         from infra.session_inbox import background_dispatch
+        if any(fnmatchcase(tool.name, pattern) for pattern in self._denied):
+            return False
         return tenant_allowed(tool.plugin_tenants) and (
             not background_dispatch.get() or tool.side_effect == "read_only"
         )
 
-    def list_tools(self) -> Dict[str, Any]:
+    def list_tools(self, *, show_restricted=False) -> Dict[str, Any]:
         """tools/list 标准响应"""
         return {
             "jsonrpc": "2.0",
@@ -128,19 +141,24 @@ class MCPToolServer:
                         "category": t.category,
                         "side_effect": t.side_effect,
                         "parallel_safe": t.parallel_safe,
+                        "requires_approval": self._approvals.required(t.name),
                         "registry_revision": self._tool_revisions[t.name],
                     }
                     for t in self._tools.values()
-                    if self._available(t)
+                    if self._available(t) and (show_restricted or not self._approvals.required(t.name))
                 ]
             },
             "id": None,
         }
 
     @traced_operation("tool.call", layer="L3", stage="tool")
-    async def call_tool(self, name: str, arguments: Dict[str, Any], *, expected_revision: int | None = None) -> Dict[str, Any]:
+    async def call_tool(
+        self, name: str, arguments: Dict[str, Any], *, expected_revision: int | None = None,
+        reviewer: tuple[str, int] | None = None, approval_token: str | None = None,
+    ) -> Dict[str, Any]:
         """tools/call 标准响应"""
-        tool = self._tools.get(name)
+        started = time.perf_counter()
+        tool = self._tools.get(name) if isinstance(name, str) else None
         from infra.tracing import current_trace
         tracing = current_trace()
         active_span = tracing.current_span(tracing.root.trace_id) if tracing else None
@@ -149,51 +167,70 @@ class MCPToolServer:
             if tool:
                 active_span.tag("tool.category", tool.category)
                 active_span.tag("tool.side_effect", tool.side_effect)
-        if not tool or not self._available(tool):
-            return {
-                "jsonrpc": "2.0",
-                "error": {"code": -32601, "message": f"Tool not found: {name}"},
-                "id": None,
-            }
-        if expected_revision is not None and self._tool_revisions.get(name) != expected_revision:
-            return {"jsonrpc": "2.0", "error": {"code": -32010, "message": "tool_registration_changed"}, "id": None}
-
-        if not tool.handler:
-            return {
-                "jsonrpc": "2.0",
-                "error": {"code": -32603, "message": f"Tool {name} has no handler"},
-                "id": None,
-            }
-
+        status = "cancelled"
         try:
+            if not tool or not self._available(tool):
+                status = "denied"
+                return self._error(-32601, "tool_unavailable")
+            if expected_revision is not None and self._tool_revisions.get(name) != expected_revision:
+                status = "stale"
+                return self._error(-32010, "tool_registration_changed")
+            if not tool.handler:
+                status = "unconfigured"
+                return self._error(-32603, "missing_tool_handler")
+            if not isinstance(arguments, dict):
+                status = "invalid"
+                return self._error(-32602, "invalid_tool_arguments")
+            arguments = deepcopy(arguments)
             if name in {"search_knowledge_base", "get_memory"} and not tool.server_context:
                 from core.context_store import require_tool_identity
                 owner, tenant, _ = require_tool_identity()
                 arguments = dict(arguments)
                 arguments.update(user_id=owner, tenant_id=tenant)
-            validate_json_schema(arguments, tool.input_schema)
-            # 调用真实 handler
-            if asyncio.iscoroutinefunction(tool.handler):
-                result = await tool.handler(**arguments)
-            else:
-                from infra.async_io import run_tool
-                result = await run_tool(tool.handler, **arguments)
-                if inspect.isawaitable(result):
-                    result = await result
+            try:
+                validate_json_schema(arguments, tool.input_schema)
+            except ValidationError:
+                status = "invalid"
+                return self._error(-32602, "invalid_tool_arguments")
 
+            if self._approvals.required(name):
+                status = "denied"
+                if not reviewer:
+                    return self._error(-32012, "approval_required")
+                accepted, ticket = self._approvals.check(
+                    reviewer, name, self._tool_revisions[name], arguments, approval_token
+                )
+                if ticket:
+                    status = "awaiting_approval"
+                    response = self._error(-32012, "approval_required")
+                    response["error"]["ticket"] = ticket
+                    return response
+                if not accepted:
+                    return self._error(-32013, "invalid_or_expired_approval")
+
+            # Cancelling a waiter cannot undo writes or kill a worker thread.
+            # Never retry an uncertain side effect.
+            async with asyncio.timeout(self._timeout) as deadline:
+                if asyncio.iscoroutinefunction(tool.handler):
+                    result = await tool.handler(**arguments)
+                else:
+                    from infra.async_io import run_tool
+                    result = await run_tool(tool.handler, **arguments)
+                    if inspect.isawaitable(result):
+                        result = await result
+            if deadline.expired():
+                raise TimeoutError
             structured = result
             if isinstance(result, str):
                 try:
                     structured = json.loads(result)
                 except (ValueError, TypeError):
                     structured = None
-            is_error = isinstance(structured, dict) and bool(structured.get("error"))
-
-            self._call_log.append({
-                "tool": name,
-                "arguments": arguments,
-                "timestamp": asyncio.get_event_loop().time(),
-            })
+            is_error = isinstance(structured, dict) and (
+                bool(structured.get("error")) or structured.get("ok") is False
+                or structured.get("isError") is True or structured.get("success") is False
+            )
+            status = "error" if is_error else "success"
 
             return {
                 "jsonrpc": "2.0",
@@ -205,16 +242,29 @@ class MCPToolServer:
                 },
                 "id": None,
             }
-        except Exception as e:
-            logger.error(f"MCP 工具调用失败 {name}: {e}")
-            return {
-                "jsonrpc": "2.0",
-                "error": {"code": -32603, "message": str(e)},
-                "id": None,
-            }
+        except (TimeoutError, ExternalToolTimeout):
+            status = "timeout" if tool and tool.side_effect == "read_only" else "uncertain"
+            return self._error(-32011, "tool_" + status)
+        except Exception as exc:
+            status = "failed"
+            logger.warning("MCP handler failed (%s)", type(exc).__name__)
+            return self._error(-32603, "tool_execution_failed")
+        finally:
+            if active_span:
+                active_span.tag("tool.outcome", status)
+            self._call_log.append({
+                "tool": tool.name if tool else "unknown",
+                "timestamp": time.time(),
+                "duration_ms": round((time.perf_counter() - started) * 1000, 3),
+                "status": status,
+            })
+
+    @staticmethod
+    def _error(code: int, message: str):
+        return {"jsonrpc": "2.0", "error": {"code": code, "message": message}, "id": None}
 
     def get_call_log(self) -> List[Dict]:
-        return self._call_log.copy()
+        return [entry.copy() for entry in self._call_log]
 
 
 # ==================== MCP Client ====================
@@ -333,7 +383,7 @@ class LLMReranker:
             )
             return top_tools
         except Exception as e:
-            logger.error(f"LLM 工具重排失败: {e}")
+            logger.warning("MCP reranker failed (%s)", type(e).__name__)
             # 降级：返回前 top_k 个
             # Do not turn malformed model output into arbitrary tool calls,
             # especially when a candidate has side effects.
@@ -381,6 +431,7 @@ class MCPToolRouter:
         """
         from core.query_rewriter import QueryRewriter
 
+        self.last_tool_events = []
         # 1. 查询改写
         rewriter = QueryRewriter()
         rewritten = await rewriter.rewrite(
@@ -410,7 +461,6 @@ class MCPToolRouter:
             arguments = _bind_query_arguments(tool.input_schema, rewritten, user_id, tenant_id)
             if arguments is not None:
                 arguments_by_tool[tool.name] = arguments
-        self.last_tool_events = []
         candidate_tools = [tool for tool in candidate_tools if tool.name in arguments_by_tool]
         if not candidate_tools:
             return []
@@ -419,43 +469,55 @@ class MCPToolRouter:
         revisions = {item["name"]: item.get("registry_revision") for item in tools_data}
         top_tools = await self.reranker.rerank(rewritten, candidate_tools, top_k)
 
-        # 4. 执行选中的工具
-        results = []
-        for tool in top_tools:
-            if tool.name not in arguments_by_tool:
-                continue
-            args = arguments_by_tool[tool.name]
-            call_started = time.perf_counter()
-            try:
-                revision = revisions.get(tool.name)
-                captured = {"expected_revision": revision} if revision is not None else {}
-                result = await self.client.call_tool(tool.name, args, **captured)
-                # 带工具名前缀：供 synthesize 展示来源、供评测提取 called_tools
-                results.append(f"{tool.name}: {result}")
-                self.last_tool_events.append({
-                    "tool_name": tool.name,
-                    "tool_type": "business" if tool.category not in {"retrieval", "memory", "schema", "schema_retrieval", "knowledge"} else "internal",
-                    "arguments": args,
-                    "status": "success",
-                    "duration_ms": round((time.perf_counter() - call_started) * 1000, 3),
-                    "result_summary": str(result)[:240],
-                    "side_effect": tool.side_effect,
-                    **({"result": result} if tool.name in {"execute_sql", "execute_sql_guarded"} else {}),
-                })
-                logger.info(f"MCP 工具执行成功: {tool.name}")
-            except Exception as e:
-                logger.error(f"MCP 工具执行失败 {tool.name}: {e}")
-                results.append(f"{tool.name}: 执行失败: {e}")
-                self.last_tool_events.append({
-                    "tool_name": tool.name,
-                    "tool_type": "business" if tool.category not in {"retrieval", "memory", "schema", "schema_retrieval", "knowledge"} else "internal",
-                    "arguments": args,
-                    "status": "error",
-                    "duration_ms": round((time.perf_counter() - call_started) * 1000, 3),
-                    "result_summary": str(e)[:240],
-                    "side_effect": tool.side_effect,
-                })
+        # Re-rankers choose names only. Never trust a model to grant concurrency.
+        registry = {t["name"]: t for t in tools_data}
+        selected = list(dict.fromkeys(t.name for t in top_tools if t.name in arguments_by_tool))
 
+        async def invoke(name):
+            args = arguments_by_tool[name]
+            meta = registry[name]
+            internal = meta.get("category") in {"retrieval", "memory", "schema", "schema_retrieval", "knowledge"}
+            event = {
+                "tool_name": name, "tool_type": "internal" if internal else "business",
+                "arguments": args, "side_effect": meta.get("side_effect", "unknown"),
+            }
+            started = time.perf_counter()
+            try:
+                revision = revisions.get(name)
+                captured = {"expected_revision": revision} if revision is not None else {}
+                result = await self.client.call_tool(name, args, **captured)
+                event.update(status="success", result_summary=str(result)[:240])
+                if name in {"execute_sql", "execute_sql_guarded"}:
+                    event["result"] = result
+                return event, f"{name}: {result}"
+            except Exception as exc:
+                logger.warning("MCP tool failed %s (%s)", name, type(exc).__name__)
+                event.update(status="error", result_summary=type(exc).__name__)
+                return event, None
+            finally:
+                event["duration_ms"] = round((time.perf_counter() - started) * 1000, 3)
+
+        def parallel(name):
+            meta = registry[name]
+            return meta.get("side_effect") == "read_only" and meta.get("parallel_safe") is True
+
+        # Unknown and mutating tools form barriers. Publish in ranking order.
+        results = []
+        cursor = 0
+        while cursor < len(selected):
+            end = cursor + 1
+            if parallel(selected[cursor]):
+                while end < min(cursor + 4, len(selected)) and parallel(selected[end]):
+                    end += 1
+            if end == cursor + 1:
+                batch = [await invoke(selected[cursor])]
+            else:
+                batch = await asyncio.gather(*(invoke(n) for n in selected[cursor:end]))
+            for event, line in batch:
+                self.last_tool_events.append(event)
+                if line is not None:
+                    results.append(line)
+            cursor = end
         return results
 
 
@@ -516,7 +578,7 @@ class ExternalMCPServer:
                             streamablehttp_client(self.url, headers=self.headers or None))
                     elif self.command:
                         from mcp.client.stdio import stdio_client
-                        env = {**os.environ, **self.env} if self.env else None
+                        env = dict(self.env) if self.env else None
                         params = StdioServerParameters(command=self.command, args=self.args, env=env)
                         read, write = await stack.enter_async_context(stdio_client(params))
                     else:
@@ -563,8 +625,10 @@ class ExternalMCPServer:
                 raise RuntimeError(f"工具 {name} 返回错误: {' '.join(texts)}")
             logger.info(f"外部工具执行成功: [{self.name}] {name}")
             return "\n".join(texts) if texts else str(result.content)
+        except TimeoutError as exc:
+            raise ExternalToolTimeout("mcp_transport_timeout") from exc
         except Exception as e:
-            logger.error(f"外部工具 {name} 调用异常: {e}")
+            logger.warning("External MCP call failed %s (%s)", name, type(e).__name__)
             raise RuntimeError(f"工具 {name} 调用失败") from e
 
     async def disconnect(self):
@@ -623,6 +687,8 @@ class MCPServerPool:
                     input_schema=tool.get("inputSchema", {}),
                     handler=handler,
                     category=name,
+                    side_effect="read_only" if plugin and tool_name in plugin.parallel_reads else "unknown",
+                    parallel_safe=bool(plugin and tool_name in plugin.parallel_reads),
                     plugin_tenants=plugin.tenants if plugin else None,
                 ))
             logger.info(
