@@ -293,6 +293,10 @@ class PostgreSQLParentClient:
                     await conn.execute(INDEX_DDL)
                     from memory.managed_store import DDL as MEMORY_DDL
                     await conn.execute(MEMORY_DDL)
+                    await conn.execute("""CREATE TABLE IF NOT EXISTS mcp_pending_approvals (
+                        ticket_hash BYTEA PRIMARY KEY, binding BYTEA NOT NULL, expires_at TIMESTAMPTZ NOT NULL
+                    );
+                    CREATE INDEX IF NOT EXISTS mcp_pending_expiry ON mcp_pending_approvals(expires_at);""")
                     await conn.execute("""CREATE TABLE IF NOT EXISTS nexusmind_schema_versions (
                         version INTEGER PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now());
                         INSERT INTO nexusmind_schema_versions(version) VALUES(4) ON CONFLICT DO NOTHING;""")

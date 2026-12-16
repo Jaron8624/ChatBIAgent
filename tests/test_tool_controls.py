@@ -134,3 +134,28 @@ class ToolControls(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             MCPPlugin(**plugin, parallel_reads=["write"])
         self.assertEqual(MCPPlugin(**plugin, parallel_reads=["read"]).parallel_reads, ("read",))
+
+    async def test_approval_cannot_survive_policy_removal(self):
+        self.server.register_tool(ToolDefinition("lookup", "", {}, handler=self.handler))
+        reply = await self.server.call_tool("lookup", {}, reviewer=self.owner, approval_token="stale")
+        self.assertEqual(reply["error"]["code"], -32013)
+        self.handler.assert_not_awaited()
+
+    async def test_tool_replaced_during_shared_check(self):
+        async def replace(*args):
+            self.server.register_tool(self.tool)
+            return True, None
+        with patch.object(self.server._approvals, "check", replace):
+            reply = await self.server.call_tool(self.name, {}, reviewer=self.owner, approval_token="token")
+        self.assertEqual(reply["error"]["code"], -32010)
+        self.handler.assert_not_awaited()
+
+    async def test_unavailable_store_never_falls_back(self):
+        with patch.dict(os.environ, MCP_APPROVAL_RELEASE="release-test"):
+            server = MCPToolServer()
+        server.register_tool(self.tool)
+        with patch("infra.postgresql_client.get_postgresql_client", side_effect=ConnectionError()):
+            reply = await server.call_tool(self.name, {}, reviewer=self.owner)
+        self.assertIn("error", reply)
+        self.assertFalse(server._approvals.pending)
+        self.handler.assert_not_awaited()

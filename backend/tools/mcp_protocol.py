@@ -193,13 +193,23 @@ class MCPToolServer:
                 status = "invalid"
                 return self._error(-32602, "invalid_tool_arguments")
 
+            if approval_token is not None and not self._approvals.required(name):
+                status = "denied"
+                return self._error(-32013, "invalid_or_expired_approval")
             if self._approvals.required(name):
                 status = "denied"
                 if not reviewer:
                     return self._error(-32012, "approval_required")
-                accepted, ticket = self._approvals.check(
-                    reviewer, name, self._tool_revisions[name], arguments, approval_token
-                )
+                revision = self._tool_revisions[name]
+                contract = [tool.input_schema, tool.description, tool.category, tool.side_effect,
+                            tool.plugin_tenants, self._denied, self._approvals.patterns]
+                async with asyncio.timeout(10):
+                    accepted, ticket = await self._approvals.check(
+                        reviewer, name, revision, arguments, approval_token, contract
+                    )
+                if self._tool_revisions.get(name) != revision or not self._available(tool):
+                    status = "stale"
+                    return self._error(-32010, "tool_registration_changed")
                 if ticket:
                     status = "awaiting_approval"
                     response = self._error(-32012, "approval_required")
