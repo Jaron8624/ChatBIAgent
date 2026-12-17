@@ -353,3 +353,28 @@ NexusMind 不宣称在任何陌生数据库上都能达到域内确定性编译�
 **NexusMind — 连接业务语义与数据决策的智能分析中枢。**
 
 </div>
+
+
+### 按租户、业务域和项目提供规划说明
+
+例如，所有报表都要注明统计日期，销售项目还要求先写金额单位。管理员可将前一条写在根目录，后一条写在项目目录。只有已获授权的请求会加载对应说明。文件不创建项目，也不能扩大表、工具或知识库权限。
+
+默认不开启。需要时把 `BUSINESS_INSTRUCTION_ROOT` 指向服务端独立、可信的绝对目录。容器中只读挂载，禁止用户和工具写入，勿使用仓库根目录。说明会发送给模型，不要放凭据。根目录下的说明对所有租户可见。
+
+下面的 Python 示例计算目录位置。租户名按 UTF-8 计算 SHA-256，业务域和项目名转成十六进制，避免大小写或路径分隔符导致串用。
+
+```python
+import hashlib
+from pathlib import Path
+
+root = Path("/etc/chatbi/instructions")
+tenant = root / hashlib.sha256("A".encode()).hexdigest()
+domain = tenant / "commerce".encode().hex()
+project = domain / "sales".encode().hex()
+for folder in (root, tenant, domain, project):
+    print(folder / "AGENTS.md")
+```
+
+- 按根目录、租户、业务域、项目的顺序加入规划提示。同层优先读取非空的 `AGENTS.override.md`，缺失或空白才读取 `AGENTS.md`。更具体的展示要求由提示引导，实际权限仍由后端强制执行。
+- 文件为 UTF-8，单文件与选中说明合计各限 8192 字节。超限、非法编码和链接文件会导致请求失败。更新时建议在可信目录原子替换。已选说明变化会改变策略指纹，旧任务需重新执行。
+- 用 `python -m unittest discover -s tests -p test_directory_notes.py` 验证隔离与恢复。这个机制只按服务端业务范围读取，不扫描用户工作目录。

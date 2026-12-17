@@ -160,6 +160,8 @@ class GovernanceService:
         )
 
     def context(self, tenant, uid, domain=None, project="", session_id=""):
+        if not isinstance(tenant, str) or not tenant.strip():
+            raise ValueError("invalid_business_tenant")
         existing = (
             self.get(self.key(tenant, "*", "session", [uid, session_id]), tenant, "*")
             if session_id
@@ -170,7 +172,7 @@ class GovernanceService:
             project = project or (existing or {}).get("payload", {}).get("project", "")
         policy.name(domain)
         if domain == "default":
-            resolved, digest = policy.resolve(domain, project)
+            resolved, digest = policy.resolve(domain, project, tenant=tenant)
             member = {"team": "", "role": "member", "experience": "standard"}
         else:
             member = self.authorize(tenant, uid, domain)
@@ -180,7 +182,7 @@ class GovernanceService:
                 self.key(tenant, domain, "domain", domain), tenant, domain
             )
             resolved, digest = policy.resolve(
-                domain, project, resource["payload"]["policy"]
+                domain, project, resource["payload"]["policy"], tenant=tenant
             )
         # A session cannot be reused in another domain after it has been bound.
         if uid > 0 and session_id:
