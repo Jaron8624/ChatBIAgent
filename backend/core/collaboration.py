@@ -180,11 +180,13 @@ async def run_parallel_subtasks(
     executors: {"data_worker": async fn(query) -> str, ...}
     返回: [{"worker": ..., "query": ..., "result": ...}]
     """
+    from core.schema_channel import SchemaChannel
+    channel = SchemaChannel()
     save_slot = asyncio.Lock()
 
     async def _run_one(index: int, sub: Dict[str, str]) -> Dict[str, Any]:
         from infra.lifecycle import phase
-        with phase("subtask", index) as finish:
+        with channel.receive(index, sub["worker"]), phase("subtask", index) as finish:
             checkpoint_id = f"{thread_id}:child:{index}"
             if checkpoints:
                 saved = await checkpoints.load_session_snapshot(checkpoint_id)
@@ -225,3 +227,5 @@ async def run_parallel_subtasks(
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         raise
+    finally:
+        channel.close()

@@ -121,3 +121,72 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["lifecycle_counts"], {"model.start": 1, "model.failed": 1})
         self.assertNotIn("secret", str(events))
         self.assertEqual(events[0].operation, events[1].operation)
+
+class SchemaChannelTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        from core.context_store import context_identity
+        from governance.context import BusinessContext, business_context
+        from core.schema_channel import SchemaChannel
+        self.enterContext(business_context(BusinessContext(user_id=9, tenant="a")))
+        self.enterContext(context_identity(9, "a", "session"))
+        self.channel = SchemaChannel()
+        self.sample = '{"orders":{"columns":[]}}'
+
+    async def test_scope_and_closure(self):
+        from core.context_store import context_identity
+        from governance.context import BusinessContext, business_context
+        from core.schema_channel import read_schema
+        with self.channel.receive(0, "data_worker"):
+            for scope in (context_identity(9, "a", "other"), context_identity(8, "b", "session"),
+                          business_context(BusinessContext(user_id=9, tenant="a", project="other"))):
+                with scope, self.assertRaises(PermissionError):
+                    await read_schema(self, lambda: self.sample)
+            self.channel.close()
+            with self.assertRaises(PermissionError):
+                await read_schema(self, lambda: self.sample)
+
+    async def test_reject_failure_and_other_registration(self):
+        from core.schema_channel import read_schema
+        with self.channel.receive(0, "schema_worker"):
+            await read_schema(self, lambda: '{"error":"broken"}')
+            self.assertIsNone(self.channel.message)
+            await read_schema(self, lambda: self.sample)
+        with self.channel.receive(1, "data_worker"):
+            self.assertEqual(await read_schema(self, lambda: "unexpected"), self.sample)
+            self.assertEqual(await read_schema(object(), lambda: "different"), "different")
+        with self.channel.receive(2, "memory_worker"):
+            self.assertEqual(await read_schema(self, lambda: "independent"), "independent")
+
+    async def test_cancelled_reader_releases_lock(self):
+        import threading
+        from core.schema_channel import read_schema
+        release = threading.Event()
+        entered = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        def slow():
+            loop.call_soon_threadsafe(entered.set)
+            release.wait(2)
+            return self.sample
+        with self.channel.receive(0, "schema_worker"):
+            task = asyncio.create_task(read_schema(self, slow))
+            await asyncio.wait_for(entered.wait(), 1)
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+            release.set()
+        self.assertIsNone(self.channel.message)
+        with self.channel.receive(1, "data_worker"):
+            self.assertEqual(await read_schema(self, lambda: self.sample), self.sample)
+
+    async def test_policy_still_checked_for_recipient(self):
+        from tools.mcp_protocol import MCPToolServer
+        from tools.sql_executor import register_sql_tools
+        server = MCPToolServer()
+        register_sql_tools(server)
+        with self.channel.receive(0, "data_worker"):
+            await server.call_tool("get_table_schema", {})
+        self.assertIsNotNone(self.channel.message)
+        server.add_hook("before", lambda event: False)
+        with self.channel.receive(1, "data_worker"):
+            result = await server.call_tool("get_table_schema", {})
+        self.assertEqual(result["error"]["code"], -32014)

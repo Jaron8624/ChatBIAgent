@@ -238,6 +238,12 @@ def register_sql_tools(mcp_server) -> None:
     """把 SQL 工具注册到 MCPToolServer"""
     from tools.mcp_protocol import ToolDefinition
 
+    registration = object()
+
+    async def schema_snapshot():
+        from core.schema_channel import read_schema
+        return await read_schema(registration, get_table_schema)
+
     tools = [
         ToolDefinition(
             name="execute_sql",
@@ -279,7 +285,7 @@ def register_sql_tools(mcp_server) -> None:
                 "type": "object",
                 "properties": {},
             },
-            handler=get_table_schema,
+            handler=schema_snapshot,
             category="database",
             side_effect="read_only",
         ),
