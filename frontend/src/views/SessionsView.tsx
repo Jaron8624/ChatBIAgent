@@ -1,3 +1,4 @@
+import { progressName, progressStatus } from '../lib/childProgress'
 import { useEffect, useRef, useState } from 'react'
 import { api, replaySessionEvents, type SessionEventPage } from '../lib/api'
 import { Card, Empty, Loading, Tag, fmtTime } from '../components/ui'
@@ -106,8 +107,8 @@ function SessionTimeline({ sessionId, onContinue }: {
       {rows.map(({ id, created_at, event }) => <li key={id} style={{ marginBottom: 6 }}>
         <time>{fmtTime(created_at)}</time>{' '}
         <strong>{eventLabels[event.type] || event.type}</strong>{' '}
-        {event.node || event.tool_name || event.intent || ''}
-        {event.status && ` · ${event.status}`}
+        {progressName(event.node || '') || event.tool_name || event.intent || ''}
+        {event.status && ` · ${progressStatus(event.node || '', event.status)}`}
         {event.latency_ms != null && ` · ${Math.round(event.latency_ms)} ms`}
         {branchable.has(id) &&
           <button type="button" className="btn small" disabled={branching}

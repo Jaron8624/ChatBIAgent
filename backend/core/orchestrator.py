@@ -393,6 +393,10 @@ class Orchestrator:
         logger.info(f"[_emit] session={session_id[:8]} type={event_type} has_cb={bool(cb)} data_keys={list(data.keys())}")
         if cb:
             try:
+                from infra.lifecycle import child_index
+                index = child_index()
+                if index is not None and event_type in {"node_start", "node_complete"}:
+                    data = {**data, "node": f"child:{index + 1}:{data['node']}"}
                 await cb(event_type, data)
             except Exception:
                 pass
@@ -909,6 +913,8 @@ class Orchestrator:
 
             async def load_progress():
                 try:
+                    if execution_thread.endswith(":tools") and "child_snapshot" in config["configurable"]:
+                        return config["configurable"]["child_snapshot"]
                     return await manager.load_session_snapshot(execution_thread)
                 except Exception as exc:
                     raise ToolEvidencePersistenceError("无法读取工具检查点，停止执行以避免重复调用") from exc
@@ -918,7 +924,7 @@ class Orchestrator:
                     raise ToolEvidencePersistenceError("工具检查点未保存")
 
             read_instructions = None
-            if authenticated and execution_thread and manager.saver:
+            if authenticated and execution_thread and manager.saver and not execution_thread.endswith(":tools"):
                 from infra.session_inbox import SessionInbox
                 inbox = SessionInbox(state["session_id"], state["user_id"], state["tenant_id"])
                 run_prefix = inbox.thread + ":run:"
@@ -1056,21 +1062,31 @@ class Orchestrator:
             config_values = (config or {}).get("configurable", {})
             execution_thread = config_values.get("thread_id")
             if user_id > 0 and execution_thread and ":run:" in execution_thread and manager.saver:
+                from infra.graph_checkpointer import checkpoint_thread_id
+                owner = checkpoint_thread_id(state["session_id"], user_id, state["tenant_id"])
+                if not re.fullmatch(re.escape(owner) + r":run:[a-zA-Z0-9]+", execution_thread):
+                    raise PermissionError("coordinator_thread_owner_mismatch")
                 journal_id = execution_thread + ":coordinator"
 
             # ---- Worker 执行器（复用既有 Agent 的底层工具调用）----
 
-            async def data_worker(q: str) -> dict:
+            async def data_worker(q: str, progress_id=None) -> dict:
                 datasets=set(re.findall(r'\b(olist|chinook)\b',query,re.I))
                 if len(datasets)==1 and not re.search(r'\b(olist|chinook)\b',q,re.I):
                     q=next(iter(datasets))+' '+q
-                if enabled('ORCHESTRATOR_COMPILED_WORKERS'):
+                # A partial ReAct turn must not be replaced by a fresh compiler run.
+                try:
+                    ongoing = await manager.load_session_snapshot(progress_id) if progress_id else None
+                except Exception as exc:
+                    raise ToolEvidencePersistenceError("coordinator_progress_unavailable") from exc
+                if ongoing is None and enabled('ORCHESTRATOR_COMPILED_WORKERS'):
                     compiled = await self._nl_compile_node({**state, 'query':q, 'rewritten_query':q, 'compiled_plan':None})
                     if compiled.get('compile_status') == 'semantic_compiled':
                         return {"result": '\n'.join(compiled.get('mcp_results',[])),
                                 "tool_events": compiled.get('tool_events',[])}
                 fallback = await self._react_node({**state, "query": q, "rewritten_query": q,
-                    "compile_status": "llm_fallback", "plan_steps": [], "previous_tool_evidence": []})
+                    "compile_status": "llm_fallback", "plan_steps": [], "previous_tool_evidence": []},
+                    config={"configurable": {"thread_id": progress_id, "child_snapshot": ongoing}} if progress_id else None)
                 events = fallback.get("tool_events") or []
                 evidence = [record for event in events if (record := successful_sql(event))]
                 return {"result": json.dumps(evidence, ensure_ascii=False) if evidence else "",
@@ -1095,21 +1111,30 @@ class Orchestrator:
             if saved:
                 if saved.get("query") != query:
                     raise ValueError("coordinator_plan_checkpoint_mismatch")
-                subtasks = saved["subtasks"]
+                if saved.get("policy_hash", "") != state.get("policy_hash", ""):
+                    raise PermissionError("coordinator_policy_changed_restart_required")
+                subtasks = collaboration.clean_plan(saved["subtasks"], trusted=True)
             else:
                 task = describe_task(query)
                 if enabled('ORCHESTRATOR_COMPILED_WORKERS') and len(task.steps)>1 and task.dependency=='independent' and task.sources==('data',):
                     subtasks=[{'worker':'data_worker','query':q} for q in task.steps]
                 else:
                     subtasks = await collaboration.coordinate(query)
+                subtasks = collaboration.clean_plan(subtasks, trusted=True)
                 if journal_id and not await manager.save_session_snapshot(
-                    journal_id, {"query": query, "subtasks": subtasks}
+                    journal_id, {"query": query, "subtasks": subtasks, "policy_hash": state.get("policy_hash", "")}
                 ):
                     raise RuntimeError("coordinator_plan_checkpoint_not_saved")
-            logger.info(
-                f"Coordinator 拆解出 {len(subtasks)} 个子任务: "
-                + ", ".join(f"{s['worker']}({s['query'][:20]})" for s in subtasks)
-            )
+            logger.info("Coordinator workers: %s", [s["worker"] for s in subtasks])
+            async def child_progress(index, worker, status, elapsed):
+                data = {"node": f"child:{index + 1}:{worker}"}
+                if status != "start":
+                    data.update(status=status, latency_ms=elapsed)
+                    if status not in {"success", "restored"}:
+                        data["error"] = status
+                await self._emit(state.get("session_id", ""),
+                                 "node_start" if status == "start" else "node_complete", data)
+
             outcomes = await collaboration.run_parallel_subtasks(
                 subtasks,
                 {
@@ -1119,6 +1144,8 @@ class Orchestrator:
                 },
                 checkpoints=manager if journal_id else None,
                 thread_id=journal_id,
+                resumable_data_worker=data_worker,
+                on_child=child_progress,
             )
 
             # ---- 结果分流：synthesize 不感知 Coordinator ----
@@ -1127,9 +1154,9 @@ class Orchestrator:
             import re as _re
             mcp_lines, rag_parts, mem_parts = [], [], []
             statuses = [o.get("status", "success") for o in outcomes]
-            failures = sum(status in {"failed", "unavailable"} for status in statuses)
+            failures = sum(status not in {"success", "restored"} for status in statuses)
             for o in outcomes:
-                if o.get("status") in {"failed", "unavailable"}:
+                if o.get("status") not in {"success", "restored"}:
                     continue
                 tag = f"[{o['worker']} | {o['query']}]"
                 if o["worker"] == "data_worker":
@@ -1146,8 +1173,11 @@ class Orchestrator:
                 f"Coordinator 并行执行完成 ({latency:.0f}ms, "
                 f"{len(outcomes)} 个子任务)"
             )
-            latency = (time.time() - start) * 1000
-            await self._emit(state.get("session_id", ""), "node_complete", {"node": "coordinate", "latency_ms": round(latency, 1), "subtasks": len(outcomes), "child_statuses": statuses})
+            await self._emit(state.get("session_id", ""), "node_complete", {
+                "node": "coordinate", "latency_ms": round(latency, 1),
+                "subtasks": len(outcomes), "child_statuses": statuses,
+                **({"error": "coordinator_incomplete"} if failures else {}),
+            })
             return {
                 **({"error_info": "coordinator_incomplete"} if failures else {}),
                 "mcp_results": mcp_lines,
@@ -1160,7 +1190,7 @@ class Orchestrator:
             self.monitor.record("coordinator", latency, False, tokens=0)
             await self._emit(state.get("session_id", ""), "node_complete", {"node": "coordinate", "latency_ms": round(latency, 1), "error": str(e)})
             logger.error(f"Coordinator 失败: {e}", exc_info=True)
-            if journal_id:
+            if journal_id or isinstance(e, (PermissionError, ToolEvidencePersistenceError, ToolExecutionUncertain)):
                 raise
             # 降级：走 MCP 节点的既有链路
             return {"mcp_results": [], "error_info": f"Coordinator 失败: {e}"}

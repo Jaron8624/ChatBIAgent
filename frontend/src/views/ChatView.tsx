@@ -1,3 +1,4 @@
+import { progressName, progressStatus } from '../lib/childProgress'
 import { useEffect, useRef, useState } from 'react'
 import { ArrowDown, ArrowDownToLine, ArrowUp, ChartNoAxesCombined, Check, ChevronRight, Clipboard, Database, PanelRight, Square, ThumbsDown, ThumbsUp, Timer, X } from 'lucide-react'
 import { api, getApiContext, streamChat, type StreamEvent } from '../lib/api'
@@ -33,7 +34,7 @@ interface ChatMsg {
   streaming?: boolean
   interrupted?: boolean
   traceSpans?: TraceSpan[]
-  progressNodes?: { node: string; status: 'start' | 'complete' | 'error'; latencyMs?: number }[]
+  progressNodes?: { node: string; status: 'start' | 'complete' | 'error'; outcome?: string; latencyMs?: number }[]
   chartOption?: Record<string, unknown>
 }
 
@@ -55,7 +56,7 @@ const HELP_CARDS = [
 ]
 
 /** 实时节点进度条 */
-function NodeProgress({ nodes }: { nodes: { node: string; status: 'start' | 'complete' | 'error'; latencyMs?: number }[] }) {
+function NodeProgress({ nodes }: { nodes: { node: string; status: 'start' | 'complete' | 'error'; outcome?: string; latencyMs?: number }[] }) {
   if (!nodes.length) return null
   const nodeNames: Record<string, string> = {
     supervisor: '意图识别',
@@ -79,7 +80,7 @@ function NodeProgress({ nodes }: { nodes: { node: string; status: 'start' | 'com
           <span className="step-state" aria-label={node.status === 'error' ? '失败' : node.status === 'complete' ? '完成' : '进行中'}>
             {node.status === 'error' ? <X size={12} /> : node.status === 'complete' ? <Check size={12} /> : <span />}
           </span>
-          <span>{nodeNames[node.node] || node.node}</span>
+          <span>{nodeNames[node.node] || progressName(node.node)}{node.outcome && ` · ${node.outcome}`}</span>
           {node.latencyMs !== undefined && <span className="step-duration">{node.latencyMs.toFixed(0)} ms</span>}
         </li>
       ))}
@@ -549,11 +550,20 @@ export default function ChatView({
             })
           }
           if (evt.type === 'node_complete') {
+            const child = /^child:([0-9]+):(?:data|schema|memory)_worker$/.exec(evt.node || '')
+            if (child && evt.error) {
+              for (const n of progressNodes) {
+                if (n.node !== evt.node && n.node.startsWith(`child:${child[1]}:`) && n.status === 'start') {
+                  n.status = 'error'
+                  n.outcome = progressStatus(evt.node || '', evt.status)
+                }
+              }
+            }
             const idx = progressNodes.findIndex((n) => n.node === evt.node && n.status === 'start')
             if (idx >= 0) {
-              progressNodes[idx] = { node: evt.node || '', status: evt.error ? 'error' : 'complete', latencyMs: evt.latency_ms }
+              progressNodes[idx] = { node: evt.node || '', status: evt.error ? 'error' : 'complete', outcome: progressStatus(evt.node || '', evt.status), latencyMs: evt.latency_ms }
             } else {
-              progressNodes.push({ node: evt.node || '', status: evt.error ? 'error' : 'complete', latencyMs: evt.latency_ms })
+              progressNodes.push({ node: evt.node || '', status: evt.error ? 'error' : 'complete', outcome: progressStatus(evt.node || '', evt.status), latencyMs: evt.latency_ms })
             }
             setMessages((prev) => {
               const copy = [...prev]

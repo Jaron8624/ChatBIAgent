@@ -13,6 +13,10 @@ _sink = ContextVar("agent_event_sink", default=None)
 _child = ContextVar("agent_child", default=None)
 
 
+def child_index():
+    return _child.get()
+
+
 @dataclass(frozen=True, slots=True)
 class Event:
     phase: str

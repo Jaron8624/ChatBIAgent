@@ -765,6 +765,10 @@ async def _chat_stream(body, user_info):
                         payload["tools_called"] = data["tools_called"]
                     if "iterations" in data:
                         payload["iterations"] = data["iterations"]
+                    if node.startswith("child:") and data.get("status") in {
+                        "success", "failed", "timeout", "cancelled", "unavailable", "restored"
+                    }:
+                        payload["status"] = data["status"]
                     if "subtasks" in data:
                         payload["subtasks"] = data["subtasks"]
                     if "steps" in data:

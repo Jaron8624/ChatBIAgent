@@ -21,6 +21,10 @@ SOTA 模型通过 SOTA_MODEL 环境变量配置（不设置则与主模型相同
 """
 
 import asyncio
+import math
+import time
+import json
+from core.react_agent import ToolEvidencePersistenceError, ToolExecutionUncertain
 import os
 import logging
 from typing import Dict, Any, List
@@ -98,7 +102,6 @@ async def plan_with_sota(query: str) -> Dict[str, Any]:
         ("system", PLAN_SOTA_PROMPT.format(query=query) + '\n' + prompt(current())),
         ("human", "请输出 JSON 计划。"),
     ])
-    import json
     content = resp.content.strip()
     if content.startswith("```json"):
         content = content[7:]
@@ -140,6 +143,39 @@ COORDINATOR_PROMPT = """你是数据分析任务 Coordinator（协调者）。�
 {{"subtasks": [{{"worker": "data_worker", "query": "子查询问题"}}, ...]}}"""
 
 
+def clean_plan(plan, *, trusted=False):
+    """Only the server can supply evidence, state or checkpoint IDs."""
+    if not isinstance(plan, list) or not 1 <= len(plan) <= (16 if trusted else 4):
+        raise ValueError("invalid_coordinator_plan_size")
+    tasks = []
+    for item in plan:
+        if (not isinstance(item, dict)
+                or item.get("worker") not in ("data_worker", "schema_worker", "memory_worker")
+                or not isinstance(item.get("query"), str) or not item["query"].strip()
+                or len(item["query"]) > 8192):
+            raise ValueError("invalid_coordinator_task")
+        tasks.append({"worker": item["worker"], "query": item["query"]})
+    return tasks
+
+
+def _usable(worker, result):
+    if not result or str(result).startswith(("[执行失败:", "[未取得 SQL 查询结果]")):
+        return False
+    if isinstance(result, str):
+        try:
+            result = json.loads(result)
+        except ValueError:
+            return worker != "schema_worker" and bool(result.strip())
+    if isinstance(result, dict) and ("error" in result or result.get("ok") is False):
+        return False
+    if worker == "schema_worker":
+        return isinstance(result, dict) and bool(result) and all(
+            isinstance(table, dict) and isinstance(table.get("columns"), list)
+            for table in result.values()
+        )
+    return True
+
+
 async def coordinate(query: str) -> List[Dict[str, str]]:
     """Coordinator 拆解任务为并行子查询"""
     model = _sota_model()
@@ -147,7 +183,6 @@ async def coordinate(query: str) -> List[Dict[str, str]]:
         ("system", COORDINATOR_PROMPT.format(query=query)),
         ("human", "请输出 JSON。"),
     ])
-    import json
     content = resp.content.strip()
     if content.startswith("```json"):
         content = content[7:]
@@ -158,10 +193,7 @@ async def coordinate(query: str) -> List[Dict[str, str]]:
     try:
         parsed = json.loads(content.strip())
         subtasks = parsed.get("subtasks", [])
-        # 白名单校验
-        valid = [s for s in subtasks if s.get("worker") in
-                 ("data_worker", "schema_worker", "memory_worker") and s.get("query")]
-        return valid if valid else [{"worker": "data_worker", "query": query}]
+        return clean_plan(subtasks)
     except Exception as e:
         logger.warning(f"Coordinator 拆解失败: {e}")
         return [{"worker": "data_worker", "query": query}]
@@ -173,6 +205,8 @@ async def run_parallel_subtasks(
     *,
     checkpoints=None,
     thread_id: str | None = None,
+    resumable_data_worker=None,
+    on_child=None,
 ) -> List[Dict[str, Any]]:
     """
     并行执行子任务
@@ -181,6 +215,12 @@ async def run_parallel_subtasks(
     返回: [{"worker": ..., "query": ..., "result": ...}]
     """
     from core.schema_channel import SchemaChannel
+    subtasks = clean_plan(subtasks, trusted=True)
+    deadline = float(os.getenv("COORDINATOR_CHILD_TIMEOUT_SECONDS", "120"))
+    if not math.isfinite(deadline) or deadline <= 0:
+        raise ValueError("invalid_coordinator_child_timeout")
+    if checkpoints and not thread_id:
+        raise ValueError("coordinator_missing_thread")
     channel = SchemaChannel()
     save_slot = asyncio.Lock()
 
@@ -193,25 +233,38 @@ async def run_parallel_subtasks(
                 if saved:
                     if saved.get("worker") != sub["worker"] or saved.get("query") != sub["query"]:
                         raise ValueError("coordinator_child_checkpoint_mismatch")
-                    if (saved.get("status") in {None, "success"} and saved.get("result")
-                            and not str(saved["result"]).startswith(("[执行失败:", "[未取得 SQL 查询结果]"))):
+                    if (saved.get("status") in {None, "success"}
+                            and _usable(sub["worker"], saved.get("result"))):
                         finish("restored")
-                        return {**saved, "status": "restored"}
+                        return {**sub, "status": "restored", "result": saved["result"],
+                                "tool_events": saved.get("tool_events", []) if sub["worker"] == "data_worker" else []}
             worker, q = sub["worker"], sub["query"]
             fn = executors.get(worker)
             if fn is None:
                 finish("unavailable")
                 return {**sub, "status": "unavailable", "result": ""}
             try:
-                result = await fn(q)
+                async with asyncio.timeout(deadline):
+                    if worker == "data_worker" and checkpoints and resumable_data_worker:
+                        result = await resumable_data_worker(q, checkpoint_id + ":tools")
+                    else:
+                        result = await fn(q)
+            except TimeoutError:
+                finish("timeout")
+                return {**sub, "status": "timeout", "result": ""}
+            except (ToolEvidencePersistenceError, ToolExecutionUncertain):
+                raise
             except Exception:
                 finish("failed")
                 return {**sub, "status": "failed", "result": ""}
             outcome = {**sub, **result} if isinstance(result, dict) else {**sub, "result": result}
             outcome.update(worker=worker, query=q)
-            if outcome.get("status") in {"failed", "error", "unavailable"} or not outcome.get("result"):
+            if worker != "data_worker":
+                outcome.pop("tool_events", None)
+            if (outcome.get("status", "success") != "success"
+                    or not _usable(worker, outcome.get("result"))):
                 finish("failed")
-                return {**outcome, "status": "failed", "result": ""}
+                return {**sub, "status": "failed", "result": ""}
             outcome["status"] = "success"
             if checkpoints:
                 async with save_slot:
@@ -219,7 +272,24 @@ async def run_parallel_subtasks(
                         raise RuntimeError("coordinator_child_checkpoint_not_saved")
             return outcome
 
-    tasks = [asyncio.create_task(_run_one(index, sub)) for index, sub in enumerate(subtasks)]
+    async def tracked(index, sub):
+        if not on_child:
+            return await _run_one(index, sub)
+        started = time.monotonic()
+        await on_child(index, sub["worker"], "start", 0)
+        status = "failed"
+        try:
+            outcome = await _run_one(index, sub)
+            status = outcome["status"]
+            return outcome
+        except asyncio.CancelledError:
+            status = "cancelled"
+            raise
+        finally:
+            elapsed = round((time.monotonic() - started) * 1000, 1)
+            await on_child(index, sub["worker"], status, elapsed)
+
+    tasks = [asyncio.create_task(tracked(index, sub)) for index, sub in enumerate(subtasks)]
     try:
         return await asyncio.gather(*tasks)
     except BaseException:
