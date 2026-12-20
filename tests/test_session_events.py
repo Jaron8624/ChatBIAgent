@@ -26,6 +26,14 @@ class SessionEventTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({args[1] for args in calls}, {"server-run"})
         self.assertEqual([args[2]["type"] for args in calls], ["user", "session", "answer", "finished"])
 
+    async def test_stream_links_only_committed_frames_not_global_sequence_neighbors(self):
+        journal = SessionEventJournal(7, "tenant")
+        journal.append = AsyncMock(side_effect=[2, 9, 17, 45])
+        result = [frame async for frame in journal.record_stream(frames(), "q")]
+        self.assertNotIn(": prev", result[0])
+        self.assertTrue(result[1].startswith("id: 17\n: prev 9\ndata: "))
+        self.assertTrue(result[2].startswith("id: 45\n: prev 17\ndata: "))
+
     async def test_does_not_record_for_unowned_or_unregistered_session(self):
         journal = SessionEventJournal(7, "tenant")
         journal.append = AsyncMock(return_value=None)

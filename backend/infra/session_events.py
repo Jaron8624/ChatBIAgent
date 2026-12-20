@@ -242,6 +242,7 @@ class SessionEventJournal:
         session_id = None
         turn_id = uuid4().hex
         finished = False
+        previous = None
         try:
             async for frame in frames:
                 event = json.loads(frame.removeprefix("data: "))
@@ -253,7 +254,10 @@ class SessionEventJournal:
                 if session_id:
                     sequence = await self.append(session_id, turn_id, event)
                     if sequence is not None:
-                        frame = f"id: {sequence}\n{frame}"
+                        # IDs are global. A gap is meaningful only relative to this stream.
+                        link = f": prev {previous}\n" if previous is not None else ""
+                        frame = f"id: {sequence}\n{link}{frame}"
+                        previous = sequence
                 finished = event.get("type") == "finished"
                 yield frame
         finally:

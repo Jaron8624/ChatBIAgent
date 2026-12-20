@@ -104,6 +104,7 @@ export async function streamChat(
   onEvent: (evt: StreamEvent) => void,
   signal?: AbortSignal,
 ) {
+  const identity = { ...ctx }
   const res = await fetch(`${BASE}/chat/orchestrate/stream`, {
     method: 'POST',
     headers: {
@@ -120,32 +121,95 @@ export async function streamChat(
   const reader = res.body.getReader()
   const decoder = new TextDecoder()
   let buf = ''
-  const deliver = (part: string) => {
-    const lines = part.split('\n')
-    const line = lines.find((l) => l.startsWith('data: '))
-    if (!line) return
-    let event: StreamEvent
-    try {
-      event = JSON.parse(line.slice(6))
-    } catch {
+  let cursor = 0
+  let session = ''
+  let turn = ''
+  let terminal = false
+  const changed = () => ctx.userId !== identity.userId || ctx.role !== identity.role
+  const apply = (event: StreamEvent, id: number) => {
+    if (changed()) throw new Error('账号已切换，已停止接收旧会话。')
+    if (terminal || signal?.aborted || (id && id <= cursor)) return
+    if (id) cursor = id
+    if (event.type === 'session' && event.durable && id && event.run_id && event.session_id) {
+      session = event.session_id
+      turn = event.run_id
+    }
+    if (event.type === 'interrupted') {
+      terminal = true
+      onEvent({ type: 'error', content: '任务已中断，已保留收到的内容。请在会话中查看恢复状态。' })
       return
     }
-    const cursor = Number(lines.find((l) => l.startsWith('id: '))?.slice(4))
-    if (Number.isSafeInteger(cursor) && cursor > 0) event.id = cursor
-    onEvent(event)
+    terminal = event.type === 'finished'
+    onEvent(id ? { ...event, id } : event)
+  }
+
+  async function refill(until?: number) {
+    const deadline = AbortSignal.timeout(12000)
+    const stop = signal ? AbortSignal.any([signal, deadline]) : deadline
+    let retries = 0
+    while (!terminal && !stop.aborted && !changed()) {
+      let page: SessionEventPage | undefined
+      try {
+        page = await replaySessionEvents(session, cursor, stop)
+      } catch (error) {
+        if (stop.aborted || /^4\d\d:/.test(String((error as Error).message))) throw error
+      }
+      if (changed() || stop.aborted) break
+      const prior = cursor
+      for (const row of page?.events || []) {
+        if (!Number.isSafeInteger(row.id)) throw new Error('事件编号无效')
+        if (row.id <= cursor) continue
+        // A resumed run may reuse the run ID. Never consume a new session envelope.
+        if (row.turn_id !== turn || ['session', 'user', 'forked'].includes(row.event.type)
+            || (until && row.id > until)) throw new Error('本轮记录不完整，已停止补读。')
+        apply(row.event, row.id)
+        if (terminal || cursor === until) return
+      }
+      if (page?.has_more && cursor > prior) continue
+      if (retries >= 10) break
+      await new Promise<void>(resolve => {
+        const done = () => {
+          clearTimeout(timer)
+          stop.removeEventListener('abort', done)
+          resolve()
+        }
+        const timer = setTimeout(done, Math.min(1600, 200 * 2 ** retries++))
+        stop.addEventListener('abort', done, { once: true })
+      })
+    }
+    if (!terminal && !signal?.aborted) throw new Error('暂时无法补齐本轮记录，请打开会话查看进度。')
+  }
+
+  const deliver = async (part: string) => {
+    const lines = part.split('\n')
+    const line = lines.find(l => l.startsWith('data: '))
+    if (!line || terminal || signal?.aborted) return
+    let event: StreamEvent
+    try { event = JSON.parse(line.slice(6)) } catch { return }
+    const raw = Number(lines.find(l => l.startsWith('id: '))?.slice(4))
+    const id = Number.isSafeInteger(raw) && raw > 0 ? raw : 0
+    if (id && id <= cursor) return
+    const prev = Number(lines.find(l => l.startsWith(': prev '))?.slice(7))
+    if (session && id && Number.isSafeInteger(prev) && prev > cursor) await refill(prev)
+    apply(event, id)
   }
   try {
-    for (;;) {
-      const { done, value } = await reader.read()
-      if (done) break
-      buf += decoder.decode(value, { stream: true })
+    while (!terminal) {
+      let chunk: ReadableStreamReadResult<Uint8Array>
+      try { chunk = await reader.read() } catch (error) {
+        if (!session || signal?.aborted) throw error
+        buf = ''
+        break
+      }
+      if (chunk.done) break
+      buf += decoder.decode(chunk.value, { stream: true })
       const parts = buf.split('\n\n')
       buf = parts.pop() || ''
-      for (const part of parts) deliver(part)
+      for (const part of parts) await deliver(part)
     }
-    // flush remaining buffer (handle case where server doesn't end with \n\n)
     buf += decoder.decode()
-    if (buf.trim()) deliver(buf)
+    if (buf.trim()) await deliver(buf)
+    if (session && !terminal && !signal?.aborted) await refill()
   } finally {
     reader.cancel().catch(() => {})
   }
