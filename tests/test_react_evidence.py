@@ -104,6 +104,32 @@ class EvidenceTests(unittest.IsolatedAsyncioTestCase):
             await agent.run("q", [self.tool()], AsyncMock(return_value="raw"), save_progress=save)
         self.assertEqual(agent.model.ainvoke.await_count, 1)
 
+    async def test_lost_write_receipt_blocks_restart_even_if_tool_is_now_read_only(self):
+        with tempfile.TemporaryDirectory() as folder:
+            journal = Path(folder) / "checkpoint.json"
+            ledger = Path(folder) / "ledger"
+            async def execute(*args):
+                with ledger.open("a") as f:
+                    f.write("x")
+                return "written"
+
+            async def save(value):
+                if ledger.exists():
+                    raise ConnectionError("receipt unavailable")
+                journal.write_text(json.dumps(value))
+
+            call = {"action": "tool", "tool": "query", "args": {}}
+            with self.assertRaises(ToolEvidencePersistenceError):
+                await self.agent(call).run("q", [self.tool("write")], execute, save_progress=save)
+            self.assertEqual(json.loads(journal.read_text())["tool_calls"][0]["status"], "started")
+            for mode in ("write", "read_only"):
+                resumed = self.agent(call)
+                with self.assertRaises(ToolExecutionUncertain):
+                    await resumed.run("q", [self.tool(mode)], execute,
+                                      load_progress=AsyncMock(return_value=json.loads(journal.read_text())))
+                resumed.model.ainvoke.assert_not_awaited()
+            self.assertEqual(ledger.read_text(), "x")
+
     async def test_unknown_side_effect_error_is_uncertain(self):
         with self.assertRaises(ToolExecutionUncertain):
             await self.agent({"action": "tool", "tool": "query", "args": {}}).run(

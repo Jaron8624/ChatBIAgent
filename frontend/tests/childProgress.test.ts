@@ -12,3 +12,18 @@ test('restore and timeout only translate within child events', () => {
   assert.equal(progressStatus('child:1:data_worker', 'timeout'), '已超时')
   assert.equal(progressStatus('coordinate', 'success'), 'success')
 })
+
+import {mergeTool, endProgress, type Step} from '../src/lib/childProgress.ts'
+test('tool completion is paired by id and cannot be reopened by a replay', () => {
+  const steps: Step[] = []
+  const start = {type:'tool_start', tool_name:'query', child_number:2, call_id:'a'}
+  mergeTool(steps,start)
+  mergeTool(steps,{...start, call_id:'b'})
+  mergeTool(steps,{type:'tool_result',call_id:'b',status:'success',duration_ms:0})
+  assert.equal(mergeTool(steps,{...start,call_id:'b'}),false)
+  assert.equal(steps.length,2)
+  assert.equal(steps[1].node,'子任务 2 · query')
+  assert.equal(steps[1].latencyMs,0)
+  assert.deepEqual(endProgress(steps,false).map(s => s.outcome),['结果待核实','成功'])
+  assert.match(endProgress(steps,true)[0].outcome!,/已停止接收/)
+})

@@ -1,4 +1,4 @@
-import { progressName, progressStatus } from '../lib/childProgress'
+import { progressName, progressStatus, mergeTool, endProgress, type Step } from '../lib/childProgress'
 import { useEffect, useRef, useState } from 'react'
 import { ArrowDown, ArrowDownToLine, ArrowUp, ChartNoAxesCombined, Check, ChevronRight, Clipboard, Database, PanelRight, Square, ThumbsDown, ThumbsUp, Timer, X } from 'lucide-react'
 import { api, getApiContext, streamChat, type StreamEvent } from '../lib/api'
@@ -77,7 +77,7 @@ function NodeProgress({ nodes }: { nodes: { node: string; status: 'start' | 'com
     <ol className="process-steps">
       {nodes.map((node, index) => (
         <li key={index} data-state={node.status}>
-          <span className="step-state" aria-label={node.status === 'error' ? '失败' : node.status === 'complete' ? '完成' : '进行中'}>
+          <span className="step-state" aria-label={node.outcome || (node.status === 'error' ? '失败' : node.status === 'complete' ? '完成' : '进行中')}>
             {node.status === 'error' ? <X size={12} /> : node.status === 'complete' ? <Check size={12} /> : <span />}
           </span>
           <span>{nodeNames[node.node] || progressName(node.node)}{node.outcome && ` · ${node.outcome}`}</span>
@@ -515,7 +515,7 @@ export default function ChatView({
     let accepted = false
     let traceSpans: TraceSpan[] = []
     let flushTimer: ReturnType<typeof setTimeout> | null = null
-    const progressNodes: ChatMsg['progressNodes'] = []
+    const progressNodes: Step[] = []
     const abortController = new AbortController()
     abortRef.current = abortController
 
@@ -540,8 +540,8 @@ export default function ChatView({
             intent = evt.intent || ''
             confidence = evt.confidence || 0
           }
-          if (evt.type === 'node_start') {
-            progressNodes.push({ node: evt.node || '', status: 'start' })
+          if (evt.type === 'node_start' || mergeTool(progressNodes, evt)) {
+            if (evt.type === 'node_start') progressNodes.push({ node: evt.node || '', status: 'start' })
             setMessages((prev) => {
               const copy = [...prev]
               const last = copy[copy.length - 1]
@@ -645,7 +645,7 @@ export default function ChatView({
         confidence,
         latencyMs: latency,
         traceSpans,
-        progressNodes: [...progressNodes],
+        progressNodes: endProgress(progressNodes, aborted),
       }
       return copy
     })

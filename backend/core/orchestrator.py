@@ -397,6 +397,8 @@ class Orchestrator:
                 index = child_index()
                 if index is not None and event_type in {"node_start", "node_complete"}:
                     data = {**data, "node": f"child:{index + 1}:{data['node']}"}
+                if index is not None and event_type in {"tool_start", "tool_result"}:
+                    data = {**data, "child_number": index + 1}
                 await cb(event_type, data)
             except Exception:
                 pass

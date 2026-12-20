@@ -70,6 +70,9 @@ export interface StreamEvent {
   durable?: boolean
   run_id?: string
   option?: Record<string, unknown>
+  call_id?: string
+  child_number?: number
+  duration_ms?: number | null
   tool_name?: string
   status?: string
   branch_preview?: {
