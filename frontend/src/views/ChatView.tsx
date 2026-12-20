@@ -1,7 +1,7 @@
 import { progressName, progressStatus, mergeTool, endProgress, type Step } from '../lib/childProgress'
 import { useEffect, useRef, useState } from 'react'
 import { ArrowDown, ArrowDownToLine, ArrowUp, ChartNoAxesCombined, Check, ChevronRight, Clipboard, Database, PanelRight, Square, ThumbsDown, ThumbsUp, Timer, X } from 'lucide-react'
-import { api, getApiContext, streamChat, type StreamEvent } from '../lib/api'
+import { api, getApiContext, streamChat, followTurn, type FollowCursor, type StreamEvent } from '../lib/api'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import type { ECharts } from 'echarts'
@@ -39,6 +39,7 @@ interface ChatMsg {
 }
 
 interface SessionResumePayload {
+  follow?: FollowCursor | null
   session_id: string
   messages: { role: string; content: string; interrupted?: boolean }[]
 }
@@ -303,6 +304,7 @@ export default function ChatView({
       .map(({ role, content, interrupted }) => ({ role: role as ChatMsg['role'], content, interrupted })),
   )
   const [input, setInput] = useState('')
+  const [pendingFollow, setPendingFollow] = useState(initialSession?.follow)
   const [busy, setBusy] = useState(false)
   const [pendingInputs, setPendingInputs] = useState<QueuedInput[]>([])
   const [wakeReady, setWakeReady] = useState<string | null>(null)
@@ -376,6 +378,7 @@ export default function ChatView({
       .then((session) => {
         if (!current) return
         didRestore.current = true
+        setPendingFollow(session.follow)
         setMessages(
           session.messages
             .filter((message) => message.role === 'user' || message.role === 'assistant')
@@ -424,7 +427,7 @@ export default function ChatView({
     setWakeReady(result.can_wake ? sessionId : null)
     setWakePaused(result.paused || localStorage.getItem(pauseKey) === 'true')
     setBackgroundQueue(result.background)
-    if (result.background && signal && !abortRef.current) {
+    if (result.background && signal && !abortRef.current && !pendingFollow) {
       const snapshot = await api.post<SessionResumePayload>('/session/resume', { session_id: sessionId })
       if (signal.aborted || abortRef.current) return
       const visible = snapshot.messages
@@ -464,11 +467,12 @@ export default function ChatView({
     }
   }, [sessionId, inboxPath, busy])
 
-  const send = async (text?: string, item?: QueuedInput, automatic = false) => {
+  const stopKey = 'nexusmind.followStopped.' + sessionId
+  const send = async (text?: string, item?: QueuedInput, automatic = false, follow?: FollowCursor) => {
     const query = (text ?? input).trim()
-    if (!query) return
+    if (!query && !follow) return
     if (!busy && abortRef.current) return
-    if (busy || (!item && pendingInputs.length > 0)) {
+    if (!follow && (busy || (!item && pendingInputs.length > 0))) {
       if (!sessionId.startsWith('sess_') || queueSubmitting.current || item) return
       queueSubmitting.current = true
       setSubmittingInput(true)
@@ -492,19 +496,19 @@ export default function ChatView({
       return
     }
     didRestore.current = true
-    if (!item) setInput('')
+    if (!item && !follow) setInput('')
     setWakeReady(null)
     setBusy(true)
     setAwayFromBottom(false)
-    setActiveRun(null)
+    setActiveRun(follow ? { sessionId, runId: follow.run_id } : null)
     setInstructionStatus('')
     setInstructionReceipt(null)
 
     const history = messages.map((m) => ({ role: m.role, content: m.content }))
-    setMessages((prev) => [...prev, { role: 'user', content: query }])
+    if (!follow) setMessages((prev) => [...prev, { role: 'user', content: query }])
 
     const assistant: ChatMsg = { role: 'assistant', content: '', streaming: true, progressNodes: [] }
-    setMessages((prev) => [...prev, assistant])
+    setMessages(prev => [...(follow && prev.at(-1)?.interrupted ? prev.slice(0,-1) : prev), assistant])
 
     let answer = ''
     let intent = ''
@@ -520,99 +524,93 @@ export default function ChatView({
     abortRef.current = abortController
 
     try {
-      await streamChat(
-        {
-          query,
-          user_id: getApiContext().userId,
-          session_id: sessionId,
-          knowledge_base_id: kbId || undefined,
-          queued_input_id: item?.id,
-          messages: history,
-        },
-        (evt: StreamEvent) => {
-          if (evt.type === 'session' && evt.session_id && evt.durable) {
-            accepted = true
-            if (evt.run_id) setActiveRun({ sessionId: evt.session_id, runId: evt.run_id })
+      const receive = (evt: StreamEvent) => {
+        if (evt.type === 'session' && evt.session_id && evt.durable) {
+          accepted = true
+          if (evt.run_id) setActiveRun({ sessionId: evt.session_id, runId: evt.run_id })
+          setSessionId(evt.session_id)
+          localStorage.setItem('nexusmind.activeSessionId', evt.session_id)
+        }
+        if (evt.type === 'intent') {
+          intent = evt.intent || ''
+          confidence = evt.confidence || 0
+        }
+        if (evt.type === 'node_start' || mergeTool(progressNodes, evt)) {
+          if (evt.type === 'node_start') progressNodes.push({ node: evt.node || '', status: 'start' })
+          setMessages((prev) => {
+            const copy = [...prev]
+            const last = copy[copy.length - 1]
+            copy[copy.length - 1] = { ...last, progressNodes: [...progressNodes] }
+            return copy
+          })
+        }
+        if (evt.type === 'node_complete') {
+          const child = /^child:([0-9]+):(?:data|schema|memory)_worker$/.exec(evt.node || '')
+          if (child && evt.error) {
+            for (const n of progressNodes) {
+              if (n.node !== evt.node && n.node.startsWith(`child:${child[1]}:`) && n.status === 'start') {
+                n.status = 'error'
+                n.outcome = progressStatus(evt.node || '', evt.status)
+              }
+            }
+          }
+          const idx = progressNodes.findIndex((n) => n.node === evt.node && n.status === 'start')
+          if (idx >= 0) {
+            progressNodes[idx] = { node: evt.node || '', status: evt.error ? 'error' : 'complete', outcome: progressStatus(evt.node || '', evt.status), latencyMs: evt.latency_ms }
+          } else {
+            progressNodes.push({ node: evt.node || '', status: evt.error ? 'error' : 'complete', outcome: progressStatus(evt.node || '', evt.status), latencyMs: evt.latency_ms })
+          }
+          setMessages((prev) => {
+            const copy = [...prev]
+            const last = copy[copy.length - 1]
+            copy[copy.length - 1] = { ...last, progressNodes: [...progressNodes] }
+            return copy
+          })
+        }
+        if (evt.type === 'answer') {
+          answer += evt.content || ''
+          // throttle: 每 30ms 批量刷新一次，避免 React batching 导致文字"突然出现"
+          if (!flushTimer) {
+            flushTimer = window.setTimeout(() => {
+              setMessages((prev) => {
+                const copy = [...prev]
+                copy[copy.length - 1] = { ...copy[copy.length - 1], content: answer }
+                return copy
+              })
+              flushTimer = null
+            }, 30)
+          }
+        }
+        if (evt.type === 'chart' && evt.option) {
+          setMessages((prev) => {
+            const copy = [...prev]
+            copy[copy.length - 1] = { ...copy[copy.length - 1], chartOption: evt.option }
+            return copy
+          })
+        }
+        if (evt.type === 'trace' && evt.spans) {
+          traceSpans = (evt.spans as unknown) as TraceSpan[]
+        }
+
+        if (evt.type === 'finished') {
+          finished = true
+          if (evt.model_used) setModelUsed(evt.model_used)
+          latency = evt.latency_ms || 0
+          if (evt.session_id && !reportedError) {
             setSessionId(evt.session_id)
             localStorage.setItem('nexusmind.activeSessionId', evt.session_id)
           }
-          if (evt.type === 'intent') {
-            intent = evt.intent || ''
-            confidence = evt.confidence || 0
-          }
-          if (evt.type === 'node_start' || mergeTool(progressNodes, evt)) {
-            if (evt.type === 'node_start') progressNodes.push({ node: evt.node || '', status: 'start' })
-            setMessages((prev) => {
-              const copy = [...prev]
-              const last = copy[copy.length - 1]
-              copy[copy.length - 1] = { ...last, progressNodes: [...progressNodes] }
-              return copy
-            })
-          }
-          if (evt.type === 'node_complete') {
-            const child = /^child:([0-9]+):(?:data|schema|memory)_worker$/.exec(evt.node || '')
-            if (child && evt.error) {
-              for (const n of progressNodes) {
-                if (n.node !== evt.node && n.node.startsWith(`child:${child[1]}:`) && n.status === 'start') {
-                  n.status = 'error'
-                  n.outcome = progressStatus(evt.node || '', evt.status)
-                }
-              }
-            }
-            const idx = progressNodes.findIndex((n) => n.node === evt.node && n.status === 'start')
-            if (idx >= 0) {
-              progressNodes[idx] = { node: evt.node || '', status: evt.error ? 'error' : 'complete', outcome: progressStatus(evt.node || '', evt.status), latencyMs: evt.latency_ms }
-            } else {
-              progressNodes.push({ node: evt.node || '', status: evt.error ? 'error' : 'complete', outcome: progressStatus(evt.node || '', evt.status), latencyMs: evt.latency_ms })
-            }
-            setMessages((prev) => {
-              const copy = [...prev]
-              const last = copy[copy.length - 1]
-              copy[copy.length - 1] = { ...last, progressNodes: [...progressNodes] }
-              return copy
-            })
-          }
-          if (evt.type === 'answer') {
-            answer += evt.content || ''
-            // throttle: 每 30ms 批量刷新一次，避免 React batching 导致文字"突然出现"
-            if (!flushTimer) {
-              flushTimer = window.setTimeout(() => {
-                setMessages((prev) => {
-                  const copy = [...prev]
-                  copy[copy.length - 1] = { ...copy[copy.length - 1], content: answer }
-                  return copy
-                })
-                flushTimer = null
-              }, 30)
-            }
-          }
-          if (evt.type === 'chart' && evt.option) {
-            setMessages((prev) => {
-              const copy = [...prev]
-              copy[copy.length - 1] = { ...copy[copy.length - 1], chartOption: evt.option }
-              return copy
-            })
-          }
-          if (evt.type === 'trace' && evt.spans) {
-            traceSpans = (evt.spans as unknown) as TraceSpan[]
-          }
-
-          if (evt.type === 'finished') {
-            finished = true
-            if (evt.model_used) setModelUsed(evt.model_used)
-            latency = evt.latency_ms || 0
-            if (evt.session_id && !reportedError) {
-              setSessionId(evt.session_id)
-              localStorage.setItem('nexusmind.activeSessionId', evt.session_id)
-            }
-          }
-          if (evt.type === 'error') {
-            reportedError = true
-            answer += `\n❌ ${evt.content || '未知错误'}`
-          }
-        },
-        abortController.signal,
-      )
+        }
+        if (evt.type === 'error') {
+          reportedError = true
+          answer += `\n❌ ${evt.content || '未知错误'}`
+        }
+      }
+      if (follow) await followTurn(sessionId, follow, receive, abortController.signal)
+      else await streamChat({
+        query, user_id: getApiContext().userId, session_id: sessionId,
+        knowledge_base_id: kbId || undefined, queued_input_id: item?.id, messages: history,
+      }, receive, abortController.signal)
       if (!finished && !reportedError) throw new Error('连接提前断开，请重试。')
     } catch (e) {
       if ((e as Error).name === 'AbortError') {
@@ -657,6 +655,18 @@ export default function ChatView({
   }
 
   useEffect(() => {
+    if (!pendingFollow || busy || abortRef.current) return
+    // Defer until mount has settled, including React's development remount.
+    const timer = window.setTimeout(() => {
+      setPendingFollow(null)
+      if (!abortRef.current && localStorage.getItem(stopKey) !== pendingFollow.run_id)
+        void send('', undefined, false, pendingFollow)
+    }, 0)
+    return () => clearTimeout(timer)
+  }, [pendingFollow, busy, stopKey])
+
+  useEffect(() => {
+    if (pendingFollow) return
     const head = pendingInputs[0]
     if (busy || abortRef.current || submittingInput || !didRestore.current || !head ||
         backgroundQueue || queuePolicySaving || wakeReady !== sessionId || wakePaused || localStorage.getItem(pauseKey) === 'true' ||
@@ -782,8 +792,10 @@ export default function ChatView({
         {busy && sessionId.startsWith('sess_') && <button className="btn small" type="submit" disabled={!input.trim() || submittingInput}>加入下一轮</button>}
         {busy
           ? <button type="button" className="composer-send" title="停止" aria-label="停止" onClick={() => {
+            if (activeRun?.sessionId === sessionId) localStorage.setItem(stopKey, activeRun.runId)
             const running = abortRef.current
-            void pauseWake().then(() => running?.abort()).catch(showQueueError)
+            running?.abort()
+            void pauseWake().catch(showQueueError)
           }}><Square size={15} fill="currentColor" /></button>
           : <button type="submit" className="composer-send" title={pendingInputs.length ? '加入下一轮' : '发送'}
               aria-label={pendingInputs.length ? '加入下一轮' : '发送'} disabled={!input.trim() || submittingInput}><ArrowUp size={19} /></button>}

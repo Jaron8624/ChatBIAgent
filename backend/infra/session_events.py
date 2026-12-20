@@ -221,21 +221,39 @@ class SessionEventJournal:
             raise KeyError("branch_event_not_found")
 
     async def partial_answer(self, session_id: str, run_id: str) -> str:
+        return (await self.turn_snapshot(session_id, run_id))[0]
+
+    async def turn_snapshot(self, session_id: str, run_id: str) -> tuple[str, int | None]:
+        """Pair partial text and the latest open stream boundary in one authorized read."""
         saver = self.manager.require_saver()
         owner_thread = checkpoint_thread_id(session_id, self.user_id, self.tenant_id)
         async with self.manager.pool.connection() as conn:
             rows = await (await conn.execute("""
-                SELECT event.content_type, event.content FROM nexusmind_session_events event
+                SELECT event.event_id, event.content_type, event.content FROM nexusmind_session_events event
                 JOIN nexusmind_session_registry owner ON owner.session_id=%s
                     AND owner.user_id=%s AND owner.tenant_id=%s AND owner.status='active'
                 WHERE event.owner_thread=%s AND event.turn_id=%s ORDER BY event.event_id
             """, (session_id, self.user_id, self.tenant_id, owner_thread, run_id))).fetchall()
+        return self._stream_snapshot(session_id, run_id, (
+            (row["event_id"], saver.serde.loads_typed((row["content_type"], bytes(row["content"]))))
+            for row in rows
+        ))
+
+    @staticmethod
+    def _stream_snapshot(session_id, run_id, entries):
         chunks = []
-        for row in rows:
-            event = saver.serde.loads_typed((row["content_type"], bytes(row["content"])))
-            if event.get("type") == "answer":
+        start = None
+        for seq, event in entries:
+            kind = event.get("type")
+            if kind == "session":
+                chunks.clear()
+                start = seq if (event.get("session_id") == session_id and event.get("durable")
+                                and event.get("run_id") == run_id) else None
+            elif kind in {"interrupted", "finished", "recovered", "error"}:
+                start = None
+            elif kind == "answer":
                 chunks.append(event.get("content", ""))
-        return "".join(chunks)
+        return "".join(chunks), start
 
     async def record_stream(self, frames, query: str):
         """Use the server-issued session ID and commit frames before yielding."""

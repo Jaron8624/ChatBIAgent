@@ -92,6 +92,65 @@ export function replaySessionEvents(sessionId: string, after = 0, signal?: Abort
   return api.get<SessionEventPage>(`/session/${encodeURIComponent(sessionId)}/events?after=${after}`, signal)
 }
 
+export interface FollowCursor { run_id: string; after: number }
+
+// Only read the server-issued turn. This observer cannot submit or resume a job.
+export async function followTurn(session: string, follow: FollowCursor,
+  emit: (event: StreamEvent) => void, signal: AbortSignal) {
+  let after = follow.after
+  if (!session || !follow.run_id || !Number.isSafeInteger(after) || after < 1) {
+    throw new Error('无法确认任务位置')
+  }
+  const identity = { ...ctx }
+  let idleSince = Date.now()
+  let failures = 0
+  while (!signal.aborted) {
+    const check = () => {
+      signal.throwIfAborted()
+      if (ctx.userId !== identity.userId || ctx.role !== identity.role) throw new Error('账号已切换')
+    }
+    check()
+    let page: SessionEventPage | undefined
+    try {
+      page = await replaySessionEvents(session, after, AbortSignal.any([signal, AbortSignal.timeout(10000)]))
+      failures = 0
+    } catch (error) {
+      if (signal.aborted || /^4\d\d:/.test((error as Error).message) || ++failures >= 4) throw error
+    }
+    check()
+    const before = after
+    for (const row of page?.events || []) {
+      if (!Number.isSafeInteger(row.id)) throw new Error('事件编号无效')
+      if (row.id <= after) continue
+      if (row.turn_id !== follow.run_id || ['user','session','forked'].includes(row.event.type))
+        throw new Error('任务已切换，已停止读取')
+      after = row.id
+      check()
+      if (row.event.type === 'interrupted') {
+        emit({type:'error',content:'任务已中断，请在会话中查看恢复状态。'})
+        return
+      }
+      emit({...row.event, id: after})
+      if (['finished','error'].includes(row.event.type)) return
+    }
+    if (after > before) {
+      idleSince = Date.now()
+      if (page?.has_more) continue
+    }
+    if (Date.now() - idleSince > 180000) throw new Error('长时间没有新进度，请重新打开会话核实')
+    await new Promise<void>(resolve => {
+      const done = () => {
+        clearTimeout(timer)
+        signal.removeEventListener('abort', done)
+        resolve()
+      }
+      const timer = setTimeout(done, failures ? 1500 : Date.now() - idleSince > 5000 ? 2000 : 600)
+      signal.addEventListener('abort', done, { once:true })
+    })
+  }
+  signal.throwIfAborted()
+}
+
 export async function streamChat(
   body: {
     query: string

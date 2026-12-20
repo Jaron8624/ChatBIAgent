@@ -53,3 +53,32 @@ test('permission denial is terminal',async()=>{
   assert.equal(reads,1)
   assert.equal(urls.length,1)
 })
+
+import {followTurn} from '../src/lib/api.ts'
+const follow = {run_id:'r',after:5}
+test('reopened chat reads pages in order and never submits or follows the next turn',async()=>{
+  const {urls,seen}=setup([[row(6,'node_start'),row(9,'answer')],[row(9,'answer'),row(21,'finished'),row(23,'user','other')]])
+  await followTurn('server',follow,e=>seen.push(e),new AbortController().signal)
+  assert.deepEqual(seen.map(e=>e.id),[6,9,21])
+  assert.deepEqual(urls,['/api/session/server/events?after=5','/api/session/server/events?after=9'])
+})
+test('follow stops on interruption without claiming success',async()=>{
+  const {seen}=setup([[row(10,'interrupted'),row(11,'finished')]])
+  await followTurn('server',follow,e=>seen.push(e),new AbortController().signal)
+  assert.deepEqual(seen.map(e=>e.type),['error'])
+})
+test('follow rejects a different turn or another stream of the same run',async()=>{
+  for(const entry of [row(6,'answer','other'),row(6,'session')]){
+    const {seen}=setup([[entry]])
+    await assert.rejects(followTurn('server',follow,e=>seen.push(e),new AbortController().signal),/任务已切换/)
+    assert.equal(seen.length,0)
+  }
+})
+test('stop while following cancels the wait and never submits',async()=>{
+  const {urls}=setup([])
+  const c=new AbortController()
+  const pending=followTurn('server',follow,()=>{},c.signal)
+  setTimeout(()=>c.abort(),20)
+  await assert.rejects(pending,{name:'AbortError'})
+  assert.deepEqual(urls,['/api/session/server/events?after=5'])
+})

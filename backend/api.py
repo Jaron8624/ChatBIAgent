@@ -1934,9 +1934,13 @@ async def resume_session(
 
     messages = list(snapshot.messages)
     state = snapshot.state or {}
+    follow = None
     if state.get("run_status") in {"running", "interrupted"} and state.get("active_run_id"):
         from infra.session_events import SessionEventJournal
-        partial = await SessionEventJournal(user_id, tenant_id).partial_answer(session_id, state["active_run_id"])
+        run_id = state["active_run_id"]
+        partial, start = await SessionEventJournal(user_id, tenant_id).turn_snapshot(session_id, run_id)
+        if state["run_status"] == "running" and start:
+            follow = {"run_id": run_id, "after": start}
         if partial:
             messages.append({"role": "assistant", "content": partial, "interrupted": True})
     return {
@@ -1944,6 +1948,7 @@ async def resume_session(
         "session_id": snapshot.session_id,
         "messages": messages,
         "summary": snapshot.summary,
+        "follow": follow,
     }
 
 

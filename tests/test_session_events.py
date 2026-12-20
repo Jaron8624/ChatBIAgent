@@ -16,6 +16,18 @@ async def frames():
 
 
 class SessionEventTests(unittest.IsolatedAsyncioTestCase):
+    def test_follow_only_latest_matching_open_stream(self):
+        read = SessionEventJournal._stream_snapshot
+        start = dict(type="session", session_id="s", run_id="r", durable=True)
+        events = [(5, start), (9, dict(type="answer", content="first"))]
+        self.assertEqual(read("s", "r", events), ("first", 5))
+        for kind in ("finished", "interrupted", "error", "recovered"):
+            self.assertEqual(read("s", "r", events + [(10, dict(type=kind))]), ("first", None))
+        for change in (dict(session_id="x"), dict(run_id="x"), dict(durable=False)):
+            self.assertIsNone(read("s", "r", [(1, {**start, **change})])[1])
+        self.assertEqual(read("s", "r", events + [(10, start), (12, dict(type="answer", content="second"))]),
+                         ("second", 10))
+
     async def test_records_the_user_message_and_public_events_under_server_session(self):
         journal = SessionEventJournal(7, "tenant")
         journal.append = AsyncMock(side_effect=[2, 3, 4, 5])
