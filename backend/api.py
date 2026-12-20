@@ -630,6 +630,27 @@ async def _chat_stream(body, user_info):
     messages = _sanitize_client_messages(body.get("messages", []))
 
     inbox_guard = {}
+    continuation = None
+    if body.get("continue_read_only") is True:
+        from infra.session_inbox import SessionInbox
+        from infra.turn_stream import require_grant
+        if user_id <= 0 or not isinstance(session_id, str) or not session_id.startswith("sess_") or "queued_input_id" in body:
+            raise HTTPException(status_code=409, detail="durable_session_required")
+        continuation = SessionInbox(session_id, user_id, tenant_id)
+        try:
+            generation = await require_grant(continuation)
+        except KeyError:
+            raise HTTPException(status_code=404, detail="session_not_found")
+        except PermissionError:
+            raise HTTPException(status_code=409, detail="background_grant_required")
+
+        async def verify_turn(verified_session_id):
+            if verified_session_id != session_id:
+                raise PermissionError("background_session_changed")
+            await require_grant(continuation, generation)
+
+        inbox_guard["start_guard"] = verify_turn
+
     if "queued_input_id" in body:
         from infra.session_inbox import InboxConflict, SessionInbox
         try:
@@ -843,6 +864,9 @@ async def _chat_stream(body, user_info):
     frames = event_generator()
     if user_id > 0:
         frames = SessionEventJournal(user_id, tenant_id).record_stream(frames, query)
+    if continuation is not None:
+        from infra.turn_stream import followable_stream
+        frames = followable_stream(frames, continuation, generation)
     return ChatStreamingResponse(
         frames,
         media_type="text/event-stream; charset=utf-8",

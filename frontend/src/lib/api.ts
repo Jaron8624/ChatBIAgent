@@ -158,6 +158,7 @@ export async function streamChat(
     session_id: string
     knowledge_base_id?: string
     queued_input_id?: string
+    continue_read_only?: boolean
     messages: { role: string; content: string }[]
   },
   onEvent: (evt: StreamEvent) => void,

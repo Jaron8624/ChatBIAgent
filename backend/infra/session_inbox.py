@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS nexusmind_inbox_policy (
     background_until TIMESTAMPTZ,
     poll_after TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+ALTER TABLE nexusmind_inbox_policy ADD COLUMN IF NOT EXISTS stop_generation BIGINT NOT NULL DEFAULT 0;
 CREATE INDEX IF NOT EXISTS idx_nexusmind_inbox_policy_due
     ON nexusmind_inbox_policy(poll_after) WHERE NOT paused AND background_until IS NOT NULL;
 CREATE TABLE IF NOT EXISTS nexusmind_run_instructions (
@@ -122,6 +123,17 @@ class SessionInbox:
             )).fetchone()
         return row or {"paused": False, "background": False}
 
+    async def background_generation(self):
+        # A rapid pause/resume must not revive a previous task, even across workers.
+        async with self.manager.pool.connection() as conn, conn.transaction():
+            await self._verify(conn)
+            row = await (await conn.execute(
+                "SELECT stop_generation FROM nexusmind_inbox_policy WHERE session_id=%s "
+                "AND owner_thread=%s AND NOT paused AND background_until > NOW()",
+                (self.session_id, self.thread),
+            )).fetchone()
+        return row["stop_generation"] if row else None
+
     async def set_policy(self, *, paused=None, background=None):
         async with self.manager.pool.connection() as conn, conn.transaction():
             await self._verify(conn, write=True)
@@ -131,9 +143,10 @@ class SessionInbox:
             )
             await conn.execute(
                 "UPDATE nexusmind_inbox_policy SET paused=COALESCE(%s,paused), poll_after=NOW(), "
+                "stop_generation=stop_generation+%s, "
                 "background_until=CASE WHEN %s THEN NOW()+INTERVAL '8 hours' "
                 "WHEN %s THEN NULL ELSE background_until END WHERE session_id=%s",
-                (paused, background is True, background is False, self.session_id),
+                (paused, int(paused is True or background is False), background is True, background is False, self.session_id),
             )
         return await self.policy()
 

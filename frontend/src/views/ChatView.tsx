@@ -610,6 +610,7 @@ export default function ChatView({
       else await streamChat({
         query, user_id: getApiContext().userId, session_id: sessionId,
         knowledge_base_id: kbId || undefined, queued_input_id: item?.id, messages: history,
+        continue_read_only: !item && backgroundQueue && !wakePaused && sessionId.startsWith('sess_'),
       }, receive, abortController.signal)
       if (!finished && !reportedError) throw new Error('连接提前断开，请重试。')
     } catch (e) {
@@ -761,7 +762,8 @@ export default function ChatView({
         <button className="btn small" type="button" disabled={queuePolicySaving} onClick={() => {
           const paused = localStorage.getItem(pauseKey) === 'true' ? true : undefined
           void updateQueuePolicy({ background: !backgroundQueue, paused }).catch(showQueueError)
-        }}>{backgroundQueue ? '关闭后台队列' : '启用后台队列（8 小时，只读）'}</button>
+        }}>{backgroundQueue ? '关闭后台运行' : '启用后台运行（8 小时，只读）'}</button>
+        {backgroundQueue && <small>{wakePaused ? '后台运行已暂停' : '新提问断线后继续执行，暂停会中止后台问答'}</small>}
         {backgroundQueue && <button className="btn small" type="button" disabled={queuePolicySaving}
           onClick={() => void updateQueuePolicy({ paused: !wakePaused }).catch(showQueueError)}>
           {wakePaused ? '恢复队列' : '暂停队列'}
