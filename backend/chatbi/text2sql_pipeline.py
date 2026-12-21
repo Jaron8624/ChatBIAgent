@@ -132,6 +132,10 @@ class SchemaLinker:
             reasons.append("命中多个指标，需 LLM 规划或显式多指标计划")
 
         unsupported = self._unsupported_conditions(query, filters)
+        if "sales_revenue" in metrics and re.search(r"净销售|运费|退款|到账|实收|扣税|税后|折扣后", query):
+            unsupported.append("商品明细金额不能直接代表用户指定的结算口径")
+        if re.search(r"(?:按|各|每|分)(?:自然)?(?:周|星期|天|日|小时)", query):
+            unsupported.append("当前模板不支持该时间粒度")
         if filters.get("purchase_year") and metrics and self._dataset(metrics[0]) != "olist":
             unsupported.append("当前年份过滤仅支持 Olist 下单时间")
         if composite and filters:
@@ -211,19 +215,27 @@ class SchemaLinker:
             reasons.append("区域名缺少已治理映射")
         if re.search(r"最近|近\s*\d+|去年|今年|上个月|本月|昨天|今天|本周|上周|季度|\d+\s*月|\d+\s*日|20\d{2}[-/]\d", query):
             reasons.append("相对时间或精细日期窗口暂不支持确定性解析")
-        if len(set(re.findall(r"(?<!\d)(20\d{2})\s*年", query))) > 1:
-            reasons.append("多年份范围暂不支持确定性解析")
+        if len(re.findall(r"(?<!\d)20\d{2}(?!\d)", query)) > 1 or re.search(r"同比|环比|每月|各月|按月|Q[1-4]|年(?:初|末|底|上半年|下半年|前|后|以来)", query, re.I):
+            reasons.append("时间范围或比较条件未完整匹配模板")
         return reasons
 
 
 class SemanticCompilerRouter:
     """WrenAI 式强制语义路由：能完整解析的治理指标不经过 LLM。"""
 
-    def __init__(self):
+    def __init__(self, *, include_bounds=False):
+        self.include_bounds = include_bounds
         self.linker = SchemaLinker()
         self.compiler = MetricPlanCompiler()
 
     def compile_if_supported(self, query: str) -> Dict[str, Any]:
+        from chatbi.calendar_assets import compile_calendar, match_calendar
+        if asset := match_calendar(query):
+            try:
+                return compile_calendar(query, asset, self.compiler, self.include_bounds)
+            except (ValueError, PermissionError) as exc:
+                return {"compiled": False, "sql": None, "ir": {
+                    "query": query, "route": "llm_fallback", "reasons": [str(exc)]}}
         ir = self.linker.link(query)
         result: Dict[str, Any] = {"ir": ir.to_dict(), "compiled": False, "sql": None}
         if ir.route != "semantic_compile":

@@ -61,9 +61,15 @@ class IntentRewriteHarnessTests(unittest.TestCase):
                     result = downstream_checks(case, case["input"]["query"], case["input"]["query"])
                     self.assertTrue(result["original"]["sql_match"])
 
+    def test_calendar_month_uses_both_bounds(self):
+        result = SemanticCompilerRouter().compile_if_supported("统计2025年5月订单量")
+        self.assertTrue(result["compiled"])
+        self.assertIn(">= '2025-05-01'", result["sql"])
+        self.assertIn("< '2025-06-01'", result["sql"])
+
     def test_unsupported_constraints_cannot_silently_compile(self):
         for query in ("统计不是delivered的订单量", "统计华东区订单量", "统计金额大于100元的订单量",
-                      "统计2025年5月订单量", "最近12个月订单量趋势", "统计2025年和2026年订单量"):
+                      "统计2025年5月前十天订单量", "最近12个月订单量趋势", "统计2025年和2026年订单量"):
             with self.subTest(query=query):
                 self.assertFalse(SemanticCompilerRouter().compile_if_supported(query)["compiled"])
 

@@ -755,6 +755,19 @@ class Orchestrator:
             await self._emit(session_id, "intent", {"intent": "data_query", "confidence": 1.0})
             await self._emit(session_id, "node_complete", {"node": "supervisor", "latency_ms": elapsed, "intent": "data_query"})
             return {"intent": "data_query", "intent_confidence": 1.0, "compiled_plan": compiled}
+        from chatbi.calendar_assets import match_calendar, sales_clarification
+        if not catalog and query == effective and (question := sales_clarification(query)):
+            await self._emit(session_id, "intent", {"intent": "clarify", "confidence": 1.0})
+            await self._emit(session_id, "node_complete", {"node": "supervisor", "latency_ms": (time.time()-start)*1000, "clarify": True})
+            return {"intent": "clarify", "intent_confidence": 1.0, "final_response": question}
+        if not catalog and query == effective and match_calendar(query):
+            from chatbi.text2sql_pipeline import SemanticCompilerRouter
+            from infra.async_io import run_blocking
+            routed = await run_blocking(SemanticCompilerRouter(include_bounds=True).compile_if_supported, query)
+            if routed.get("asset"):
+                await self._emit(session_id, "intent", {"intent": "data_query", "confidence": 1.0, "source": routed["asset"]["id"]})
+                await self._emit(session_id, "node_complete", {"node": "supervisor", "latency_ms": (time.time()-start)*1000})
+                return {"intent": "data_query", "intent_confidence": 1.0, "compiled_plan": routed}
         if enabled('ORCHESTRATOR_FAST_COUNT') and scalar_count_request(effective):
             from chatbi.text2sql_pipeline import SemanticCompilerRouter
             from infra.async_io import run_blocking
@@ -1281,7 +1294,12 @@ class Orchestrator:
             if routed.get("compiled") and scalar_count_request(query) and not count_scope_matches(query, ir):
                 return {"schema_linking": ir, "compile_status": "llm_fallback"}
             if routed.get("compiled"):
-                guarded = await SQLGuardPipeline(max_repair_rounds=3).run(routed["sql"], state["query"])
+                asset = routed.get("asset")
+                if asset:
+                    from chatbi.calendar_assets import match_calendar, render_calendar
+                    if query != state["query"] or match_calendar(query) != asset:
+                        return {"schema_linking": ir, "compile_status": "llm_fallback"}
+                guarded = await SQLGuardPipeline(max_repair_rounds=0 if asset else 3).run(routed["sql"], state["query"])
                 if guarded.ok:
                     latency = (time.time() - start) * 1000
                     self.monitor.record("nl_compile", latency, True, tokens=0)
@@ -1296,7 +1314,9 @@ class Orchestrator:
                         answer = rendered_counts([json.loads(guarded.to_json())])
                         if answer:
                             answer = f"{year} 自然年{answer}（按下单日期统计）"
-                    if not answer and ir.get("metrics") == ["sales_revenue"]:
+                    if asset:
+                        answer = render_calendar(routed, guarded)
+                    elif not answer and ir.get("metrics") == ["sales_revenue"]:
                         answer = rendered_category_revenue(query, guarded, ir.get("limit"))
                     return {"verified_answer":answer,"schema_linking": ir, "metric_plan": routed.get("metric_plan"), "compiled_sql": guarded.sql, "compile_status": "semantic_compiled", "mcp_results": [f"[语义层确定性查询]\n{guarded.to_json()}"], "tool_events": [{"tool_name": "execute_sql", "tool_type": "business", "arguments": {"sql": guarded.sql}, "status": "success", "duration_ms": latency, "result_summary": guarded.to_json(), "result":guarded.to_json(),"side_effect": "read_only"}]}
                 ir["reasons"].append("编译 SQL 未通过守卫，降级 LLM")
@@ -1407,7 +1427,10 @@ class Orchestrator:
         if state.get('verified_answer'):
             answer=state['verified_answer']
             await self._emit(state.get('session_id',''), 'answer', {'content':answer})
-            await self._emit(state.get('session_id',''), 'node_complete', {'node':'synthesize','latency_ms':(time.time()-syn_start)*1000,'mode':'guarded_scalar'})
+            chart = re.search(r'```chart\s*\n(.*?)```', answer, re.DOTALL)
+            if chart:
+                await self._emit(state.get('session_id',''), 'chart', {'option': json.loads(chart.group(1))})
+            await self._emit(state.get('session_id',''), 'node_complete', {'node':'synthesize','latency_ms':(time.time()-syn_start)*1000,'mode':'guarded_table' if chart else 'guarded_scalar'})
             return {'final_response':answer,'answer_buffered':False,'verified_answer':answer}
         rag = state.get("rag_result", "")
         memory = state.get("memory_result", "")
@@ -1685,6 +1708,8 @@ class Orchestrator:
         from chatbi.schema_retrieval import query_catalog
         if intent in {"data_query", "trend_analysis", "comparison", "report_request"} and query_catalog(state["query"]):
             return "nl_compile" if state.get("compiled_plan") else "react"
+        if intent == "data_query" and (state.get("compiled_plan") or {}).get("asset"):
+            return "nl_compile"
         if len(task.steps)>1 and intent not in {'greeting','chitchat','safety_review'}:
             return 'react' if task.dependency=='sequential' else 'coordinate'
         if intent == 'complex_task':

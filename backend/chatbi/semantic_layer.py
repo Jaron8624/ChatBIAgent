@@ -517,6 +517,14 @@ class MetricPlanCompiler:
         for k, v in filters.items():
             def literal(value):
                 return "'" + str(value).replace("'", "''") + "'"
+            if k == "purchase_window":
+                from datetime import date
+                if dataset != "olist" or not isinstance(v, list) or len(v) != 2:
+                    raise ValueError("非法下单时间范围")
+                if any(not isinstance(x, str) or date.fromisoformat(x).isoformat() != x for x in v) or v[0] >= v[1]:
+                    raise ValueError("非法日期或起止顺序")
+                where_parts.extend([f"order_purchase_timestamp >= '{v[0]}'", f"order_purchase_timestamp < '{v[1]}'"])
+                continue
             if k == "purchase_year":
                 if dataset != "olist" or isinstance(v, bool) or not isinstance(v, int) or not 2000 <= v <= 2099:
                     raise ValueError("非法下单年份过滤")
