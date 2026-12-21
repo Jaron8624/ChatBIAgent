@@ -21,6 +21,11 @@ class StudioTests(unittest.TestCase):
         ctx = BusinessContext(policy={"allowed_tables":[table,"olist_order_items_dataset"],
             "data_projection":{table:{"columns":["order_id"],"equals":{"order_status":"delivered"}}}})
         with business_context(ctx):
+            from tools.sql_executor import _get_conn
+            from contextlib import closing
+            with closing(_get_conn()) as conn:
+                conn.set_authorizer(None)
+                self.assertFalse(any(row[2] for row in conn.execute("PRAGMA database_list")))
             for sql in ("SELECT order_status FROM main.olist_orders_dataset",
                         "SELECT price FROM olist_order_items_dataset",
                         "SELECT a.customer_id FROM olist_orders_dataset a"):

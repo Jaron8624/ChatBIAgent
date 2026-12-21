@@ -1,4 +1,5 @@
-"""Small SQLite fixtures only. The query connection never attaches the source files."""
+"""Small SQLite fixtures only. Detach all read-only source files before executing a query."""
+from pathlib import Path
 import re
 import sqlite3
 import time
@@ -24,34 +25,42 @@ def validate_projection(mapping):
 def projected(source, policy):
     mapping = policy["data_projection"]
     validate_projection(mapping)
-    target = sqlite3.connect(":memory:")
+    target = sqlite3.connect(":memory:", uri=True)
     target.row_factory = sqlite3.Row
     try:
         target.execute("ATTACH DATABASE ':memory:' AS chinook")
         deadline = time.monotonic() + 10
-        source.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
-        source.execute("BEGIN")
+        sources = {r[1]:r[2] for r in source.execute("PRAGMA database_list")}
+        attached = set()
+        target.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
+
         remaining = 250000
         for table, rule in mapping.items():
             if table not in policy.get("allowed_tables", []):
                 continue
             schema, name = table.split(".") if "." in table else ("main", table)
             qualified = f'{schema}."{name}"'
-            fields = {r[1] for r in source.execute(f'PRAGMA {schema}.table_info("{name}")')}
+            alias = "src_" + schema
+            if alias not in attached:
+                uri = Path(sources[schema]).resolve().as_uri() + "?mode=ro"
+                target.execute(f"ATTACH DATABASE ? AS {alias}", (uri,))
+                attached.add(alias)
+            fields = {r[1] for r in target.execute(f'PRAGMA {alias}.table_info("{name}")')}
             cols = rule["columns"]
             filters = rule.get("equals", {})
             if not set(cols).union(filters) <= fields:
                 raise ValueError("projection_schema_changed")
             columns = ", ".join(f'"{c}"' for c in cols)
             where = " AND ".join(f'"{c}" = ?' for c in filters) or "1"
-            rows = source.execute(f"SELECT {columns} FROM {qualified} WHERE {where}", tuple(filters.values()))
-            target.execute(f"CREATE TABLE {qualified} ({columns})")
-            while batch := rows.fetchmany(500):
-                remaining -= len(batch)
-                if remaining < 0 or time.monotonic() >= deadline:
-                    raise ValueError("projection_capacity_exceeded")
-                target.executemany(f"INSERT INTO {qualified} VALUES ({','.join('?' for _ in cols)})", batch)
-        target.commit()
+            target.execute(
+                f'CREATE TABLE {qualified} AS SELECT {columns} FROM {alias}."{name}" '
+                f'WHERE {where} LIMIT ?', (*filters.values(), remaining + 1))
+            remaining -= target.execute(f"SELECT COUNT(*) FROM {qualified}").fetchone()[0]
+            if remaining < 0 or time.monotonic() >= deadline:
+                raise ValueError("projection_capacity_exceeded")
+        for alias in attached:
+            target.execute(f"DETACH DATABASE {alias}")
+        target.set_progress_handler(None, 0)
         return target
     except BaseException:
         target.close()

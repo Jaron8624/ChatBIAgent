@@ -31,6 +31,25 @@ def check_graph(retired=False):
         assert "10,756" in state["final_response"] and len(state["tool_events"]) == 1
 
 
+def concurrency(client):
+    from concurrent.futures import ThreadPoolExecutor
+    def call(n):
+        principal, expected = [("lab-8",10756),("limited-7",10007),("other-7",None)][n%3]
+        response=client.post("/governance/commerce/studio/query",headers={"fixture":principal},
+            json=dict(metric="orders",start="2025-01-01",end="2026-01-01",grain="month"),timeout=40)
+        if expected is None:
+            assert response.status_code == 403
+        else:
+            if response.status_code!=200:
+                raise AssertionError(response.status_code)
+            assert sum(row["value"] or 0 for row in response.json()["result"]["rows"])==expected
+        return response.status_code
+    with ThreadPoolExecutor(6) as pool:
+        results=list(pool.map(call,range(30)))
+    assert results == [200,200,403]*10
+    return results
+
+
 def exercise(client):
     results = []
     def post(op, user=8, tenant="lab", **data):
@@ -151,7 +170,7 @@ def exercise(client):
     svc.put(draft["id"],"lab","commerce","analysis",dict(item["payload"],expires_at="2000-01-01T00:00:00+00:00"),2)
     post("run",id=draft["id"])
     assert results[-1][1] == 409
-    print(json.dumps(dict(requests=results, covered_orders=actual, cohort=cohort, insights=report, media_status=media.status_code)))
+    print(json.dumps(dict(requests=results, concurrent=concurrency(client), covered_orders=actual, cohort=cohort, insights=report, media_status=media.status_code)))
 
 
 if __name__ == "__main__":
