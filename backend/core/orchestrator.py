@@ -71,6 +71,8 @@ class AgentState(TypedDict):
     mcp_results: List[str]
     tool_events: List[Dict[str, Any]]
     previous_tool_evidence: List[Dict[str, Any]]
+    previous_analysis: Optional[Dict[str, Any]]
+    analysis_plan: Optional[Dict[str, Any]]
     explore_result: Optional[str]    # ExploreAgent 广泛检索结果
     plan_steps: List[str]            # PlanAgent 拆解的子任务
     plan_mode: bool                  # 是否启用显式规划模式
@@ -710,7 +712,7 @@ class Orchestrator:
                     messages=current.messages, query=query, answer=answer, run_id=run_id,
                     token_count=int(result.get("tokens_consumed", current.token_count) or 0),
                     execution_evidence={key: result.get(key) for key in
-                        ("tool_events", "react_result", "mcp_results", "compiled_sql")},
+                        ("tool_events", "react_result", "mcp_results", "compiled_sql", "analysis_plan")},
                 )
         except BaseException:
             try:
@@ -747,6 +749,37 @@ class Orchestrator:
             await self._emit(session_id, "node_complete", {"node": "supervisor", "latency_ms": elapsed})
             return {"intent": "complex_task", "intent_confidence": 1.0}
         from chatbi.schema_retrieval import query_catalog
+        from chatbi import explore_chat as analysis
+        scope = [state.get(k) for k in ("tenant_id", "user_id", "session_id", "business_domain", "policy_hash")]
+        previous = state.get("previous_analysis") or {}
+        if previous.get("scope") != scope or previous.get("version") != analysis.VERSION:
+            previous = {}
+        if not query_catalog(query) and analysis.related(query.strip(), previous):
+            from infra.async_io import run_blocking
+            try:
+                follow = previous if analysis.is_followup(query.strip()) else None
+                hint = await analysis.propose(query)
+                spec = analysis.plan(query, follow, hint)
+                spec["scope"] = scope
+                sql_start = time.monotonic()
+                answer, sql, rows, labels = await run_blocking(analysis.execute, spec)
+                if len(spec["groups"]) == 1 and spec["order"]:
+                    spec["values"] = [str(row[0]) for row in rows]
+            except (PermissionError, ValueError, KeyError) as exc:
+                msg = str(exc) if isinstance(exc, analysis.Clarify) else "无法按当前权限和表结构核实结果，请检查可用的业务维度。"
+                await self._emit(session_id, "node_complete", {"node":"supervisor", "clarify":True})
+                return {"intent":"clarify", "final_response":msg}
+            elapsed = (time.monotonic()-sql_start)*1000
+            evidence = json.dumps({"columns":labels, "rows":rows, "row_count":len(rows)}, ensure_ascii=False)
+            await self._emit(session_id, "intent", {"intent":"data_query", "source":"ontology"})
+            await self._emit(session_id, "answer", {"content":answer})
+            await self._emit(session_id, "node_complete", {"node":"supervisor", "latency_ms":(time.time()-start)*1000})
+            return {"intent":"data_query", "final_response":answer, "verified_answer":answer,
+                    "analysis_plan":spec, "compiled_sql":sql,
+                    "tool_events":[{"tool_name":"execute_sql", "tool_type":"business",
+                                    "arguments":{"sql":sql}, "duration_ms":elapsed,
+                                    "status":"success", "side_effect":"read_only",
+                                    "result_summary":evidence,"result":evidence}]}
         if match := re.fullmatch(r"运行已审核查询[：:]\s*(.{1,80})", query.strip()):
             from chatbi.studio import chat_asset
             from infra.async_io import run_blocking
@@ -2097,6 +2130,8 @@ class Orchestrator:
             "mcp_results": [],
             "tool_events": [],
             "previous_tool_evidence": previous_evidence,
+            "analysis_plan": None,
+            "previous_analysis": (snapshot.state.get("last_execution_evidence") or {}).get("analysis_plan") if snapshot else None,
             "explore_result": None,
             "plan_steps": [],
             "plan_mode": False,
@@ -2198,7 +2233,7 @@ class Orchestrator:
                     run_id=run_id,
                     token_count=int(result.get("tokens_consumed", 0) or 0),
                     execution_evidence={key: result.get(key) for key in
-                        ("tool_events", "react_result", "mcp_results", "compiled_sql")},
+                        ("tool_events", "react_result", "mcp_results", "compiled_sql", "analysis_plan")},
                 )
 
         @traced_operation("session.save_interrupted", layer="L1", stage="session")

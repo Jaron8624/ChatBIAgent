@@ -1,0 +1,40 @@
+{
+  "payment_metric": ["实付金额", "按支付流水汇总付款金额，含运费，不扣除退款", "SUM(payment_value)", ["olist_orders_dataset", "olist_order_payments_dataset"]],
+  "hierarchies": {
+    "customer_state": {"城市": "customer_city"},
+    "seller_state": {"城市": "seller_city"},
+    "category": {"商品": "product"},
+    "year": {"月": "month"},
+    "month": {"日": "day"}
+  },
+  "relations": {
+    "payment": ["orders", "olist_order_payments_dataset", "order_id", "one:many"],
+    "customer": ["orders", "olist_customers_dataset", "customer_id", "many:one"],
+    "item": ["orders", "olist_order_items_dataset", "order_id", "one:many"],
+    "product": ["item", "olist_products_dataset", "product_id", "many:one"],
+    "seller": ["item", "olist_sellers_dataset", "seller_id", "many:one"]
+  },
+  "dimensions": {
+    "payment_type": ["payment", "payment_type", "支付方式|付款方式|支付渠道"],
+    "customer_state": ["customer", "customer_state", "客户州|买家州|顾客州|客户所在州|买家所在州|收货州"],
+    "seller_state": ["seller", "seller_state", "商家州|店铺州|卖家州|卖家所在州|商家所在州"],
+    "customer_city": ["customer", "customer_city", "客户城市|买家城市|收货城市"],
+    "seller_city": ["seller", "seller_city", "商家城市|卖家城市"],
+    "category": ["product", "product_category_name", "商品品类|商品类别|品类|类目"],
+    "status": ["orders", "order_status", "订单状态|各状态|每种状态"],
+    "month": ["orders", "strftime('%Y-%m',order_purchase_timestamp)", "下单月份|按月|逐月|每月|各月|月份"],
+    "day": ["orders", "date(order_purchase_timestamp)", "下单日期|按天|逐日|每天|按日"],
+    "year": ["orders", "strftime('%Y',order_purchase_timestamp)", "下单年份|按年|逐年|每年"],
+    "product": ["item", "product_id", "商品编号|商品ID"],
+    "seller": ["item", "seller_id", "商家编号|卖家ID|商家ID"],
+    "buyer": ["customer", "customer_unique_id", "客户编号|客户ID|买家ID"]
+  },
+  "metrics": {
+    "paid": "实付金额|付款金额|支付金额",
+    "orders": "订单量|订单数|下单量|几单|多少单|多少笔订单|订单笔数",
+    "sales": "商品销售额|商品金额|销售额|卖了多少钱",
+    "items": "商品件数|商品销量|卖了多少件|件数",
+    "freight": "运费|物流费"
+  },
+  "statuses": {"已送达":"delivered","已签收":"delivered","已取消":"canceled","已发货":"shipped","已开票":"invoiced","处理中":"processing"}
+}
