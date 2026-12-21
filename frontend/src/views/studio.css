@@ -1,0 +1,11 @@
+.studio{border:0;min-width:0;color:var(--text-1);font-size:13px}
+.studio .s-row{display:flex;gap:10px;flex-wrap:wrap;align-items:end;padding:10px 0}
+.studio label{display:grid;gap:6px;font-size:12px}
+.studio input,.studio select{border:1px solid var(--border);border-radius:7px;padding:6px;background:var(--bg-0);color:var(--text-0);min-width:0}
+.studio .s-table{overflow:auto;max-height:330px;margin:12px 0}
+.studio table{width:100%;font-variant-numeric:tabular-nums;border-collapse:collapse}
+.studio td,.studio th{padding:8px;text-align:right;border-bottom:1px solid var(--border);white-space:nowrap}
+.studio th{position:sticky;top:0;background:var(--bg-1)}
+.studio td:first-child,.studio th:first-child{text-align:left}
+.studio i{display:inline-block;margin-right:8px;background:var(--accent);height:6px;border-radius:3px}
+.studio [role=status]:not(:empty){margin:8px 0;color:var(--accent)}

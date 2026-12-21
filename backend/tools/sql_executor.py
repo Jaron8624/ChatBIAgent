@@ -91,6 +91,12 @@ def _get_conn():
     else:
         logger.warning(f"Chinook 数据库不存在，仅启用 Olist: {chinook_path}")
 
+    from governance.context import current
+    ctx = current()
+    if ctx and "data_projection" in ctx.policy:
+        from tools.projection import projected
+        with closing(conn) as source:
+            conn = projected(source, ctx.policy)
     # 引擎级只读：禁止任何写操作
     conn.execute("PRAGMA query_only = ON")
     conn.set_authorizer(_readonly_authorizer)

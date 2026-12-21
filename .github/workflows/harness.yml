@@ -55,3 +55,10 @@ jobs:
           EMBEDDING_API_KEY: offline
           DEEPSEEK_API_KEY: offline
         run: python scripts/calendar_probe.py --graph
+      - name: Verify scoped analytics over HTTP
+        env:
+          PYTHONPATH: backend:.
+          OPENAI_API_KEY: offline
+          EMBEDDING_API_KEY: offline
+          DEEPSEEK_API_KEY: offline
+        run: python scripts/studio_probe.py

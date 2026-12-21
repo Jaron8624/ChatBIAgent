@@ -1,6 +1,7 @@
+import Studio from './Studio'
 import { useEffect, useState } from 'react'
 import { api, getApiContext } from '../lib/api'
-import { Card, StatCard, Tag, fmtTime } from '../components/ui'
+import { Card, StatCard, fmtTime } from '../components/ui'
 
 interface SessionItem {
   session_id: string
@@ -56,31 +57,7 @@ export default function OverviewView({ onNavigate }: { onNavigate: (v: string) =
 
   return (
     <div style={{ maxWidth: 1000, margin: '0 auto' }}>
-      {/* 系统横幅 */}
-      <div
-        style={{
-          background: 'linear-gradient(135deg, rgba(79,156,247,0.12), rgba(171,125,248,0.10))',
-          border: '1px solid rgba(79,156,247,0.25)',
-          borderRadius: 10,
-          padding: '22px 24px',
-          marginBottom: 20,
-        }}
-      >
-        <div style={{ fontSize: 20, fontWeight: 700, marginBottom: 6 }}>NexusMind Agent 控制台</div>
-        <div style={{ fontSize: 13, color: 'var(--text-1)', lineHeight: 1.7 }}>
-          企业级外卖客服 Agent 系统 —— LangGraph 编排 · 自研 MCP 协议层 · ReAct 循环 · RAG 混合检索 ·
-          分层记忆 · 双层评测 · 自进化闭环
-        </div>
-        <div style={{ display: 'flex', gap: 8, marginTop: 12, flexWrap: 'wrap' }}>
-          <Tag color="blue">JSON-RPC 2.0</Tag>
-          <Tag color="purple">ReAct Loop</Tag>
-          <Tag color="green">Hybrid RAG</Tag>
-          <Tag color="yellow">LLM-as-Judge</Tag>
-          <Tag color="blue">Multi-Agent</Tag>
-          <Tag color="purple">ContextStore</Tag>
-        </div>
-      </div>
-
+      <Studio />
       {/* 指标卡片 */}
       <div className="stats-grid">
         <StatCard label="MCP 工具" value={tools ?? '—'} tone="blue" sub="含 recall_context" />

@@ -336,10 +336,23 @@ def register_governance_api(router):
             row = await run_blocking(service.get, rid, ctx.tenant, domain)
             if not row:
                 raise KeyError(rid)
+            if row["kind"] in {"alert", "watch", "analysis"}:
+                raise PermissionError("use_scoped_studio_endpoint")
             if row["kind"] == "rule":
                 return await run_blocking(service.rule, ctx, rid)
             if ctx.role not in {"reviewer", "owner"}:
                 raise PermissionError("review_record_requires_domain_reviewer")
             return row
+
+        return await invoke(action)
+
+    @router.post("/governance/{domain}/studio/{operation}")
+    async def studio(domain: str, operation: str, request: Request,
+                     user_info: dict = Depends(require_permission(Permission.CHAT))):
+        from chatbi.studio import operate
+
+        async def action():
+            service, ctx = await context(user_info, domain)
+            return await run_blocking(operate, service, ctx, operation, await request_body(request))
 
         return await invoke(action)

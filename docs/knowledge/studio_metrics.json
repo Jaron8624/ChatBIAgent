@@ -1,0 +1,61 @@
+{
+  "invoices": [
+    "发票数",
+    "按开票日期统计发票",
+    "COUNT(*)",
+    [
+      "chinook.Invoice"
+    ]
+  ],
+  "billed": [
+    "开票金额",
+    "按开票日期合计发票总额",
+    "SUM(Total)",
+    [
+      "chinook.Invoice"
+    ]
+  ],
+  "orders": [
+    "订单量",
+    "按下单日期和订单号去重",
+    "COUNT(DISTINCT order_id)",
+    [
+      "olist_orders_dataset"
+    ]
+  ],
+  "sales": [
+    "商品销售额",
+    "商品明细价格合计，不含运费",
+    "SUM(price)",
+    [
+      "olist_orders_dataset",
+      "olist_order_items_dataset"
+    ]
+  ],
+  "freight": [
+    "运费",
+    "商品明细运费合计",
+    "SUM(freight_value)",
+    [
+      "olist_orders_dataset",
+      "olist_order_items_dataset"
+    ]
+  ],
+  "items": [
+    "商品件数",
+    "每行商品明细计一件",
+    "COUNT(*)",
+    [
+      "olist_orders_dataset",
+      "olist_order_items_dataset"
+    ]
+  ],
+  "canceled": [
+    "取消量",
+    "状态为 canceled 的订单数",
+    "SUM(CASE WHEN order_status='canceled' THEN 1 ELSE 0 END)",
+    [
+      "olist_orders_dataset"
+    ]
+  ]
+}

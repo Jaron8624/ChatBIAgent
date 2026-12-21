@@ -81,6 +81,8 @@ def name(value, empty=False):
 def merge(parent, child):
     validate(parent)
     validate(child)
+    if "data_projection" in parent and "data_projection" in child and parent["data_projection"] != child["data_projection"]:
+        raise ValueError("cannot_override_data_projection")
     result = {**parent, **child}
     for key in (
         "dimension_aliases",
@@ -154,6 +156,9 @@ def validate(policy):
             )
         ):
             raise ValueError("invalid_policy_aliases")
+    if "data_projection" in policy:
+        from tools.projection import validate_projection
+        validate_projection(policy["data_projection"])
     if len(json.dumps(policy, ensure_ascii=False)) > 30000:
         raise ValueError("policy_too_large")
     weights = policy.get("retrieval_weights", {})

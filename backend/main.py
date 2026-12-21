@@ -93,6 +93,8 @@ async def daily_domain_operations():
     def tick():
         service=get_governance()
         service.retire_stale()
+        from chatbi.studio import scan_watches
+        scan_watches(service)
         with service.engine.connect() as conn:
             domains=conn.execute(select(records).where(records.c.kind=='domain')).mappings().all()
         day=(datetime.now(timezone.utc).date()-timedelta(days=1)).isoformat()

@@ -747,6 +747,24 @@ class Orchestrator:
             await self._emit(session_id, "node_complete", {"node": "supervisor", "latency_ms": elapsed})
             return {"intent": "complex_task", "intent_confidence": 1.0}
         from chatbi.schema_retrieval import query_catalog
+        if match := re.fullmatch(r"运行已审核查询[：:]\s*(.{1,80})", query.strip()):
+            from chatbi.studio import chat_asset
+            from infra.async_io import run_blocking
+            try:
+                answer, evidence = await run_blocking(chat_asset, match[1].strip(),
+                    state.get("tenant_id", "default"), state["user_id"])
+            except (KeyError, PermissionError, ValueError):
+                await self._emit(session_id, "node_complete", {"node":"supervisor", "clarify":True})
+                return {"intent":"clarify", "final_response":"请在当前业务域的指标工作台核对查询名称、审批状态及权限。"}
+            elapsed = (time.time()-start)*1000
+            await self._emit(session_id, "intent", {"intent":"data_query", "source":"approved_asset"})
+            await self._emit(session_id, "answer", {"content":answer})
+            await self._emit(session_id, "node_complete", {"node":"supervisor", "latency_ms":elapsed})
+            return {"intent":"data_query", "final_response":answer, "verified_answer":answer,
+                    "tool_events":[{"tool_name":"run_approved_asset", "tool_type":"business",
+                                    "arguments":{"id":evidence["asset_id"]}, "duration_ms":elapsed,
+                                    "status":"success", "side_effect":"read_only",
+                                    "result":json.dumps(evidence,ensure_ascii=False)}]}
         catalog = query_catalog(effective)
         if catalog and re.search(r"多少|总数|数量|统计|计算|求和|找出|最多|降序|列出", effective):
             from chatbi.text2sql_pipeline import compile_catalog_year_count
