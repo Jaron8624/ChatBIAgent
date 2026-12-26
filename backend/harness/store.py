@@ -316,9 +316,8 @@ class HarnessStore:
             if missing:
                 raise RuntimeError("run_explicit_harness_migration_first")
         else:
-            metadata.create_all(self.engine)
             from governance.schema import migrate
-            migrate(self.engine)
+            migrate(self.engine, base=metadata)
 
     @staticmethod
     def _default_database_url() -> str:
@@ -346,28 +345,37 @@ class HarnessStore:
         dataset_version_id = f"dsv_{digest[:20]}"
         now = utc_now()
         with self.engine.begin() as conn:
-            exists = conn.execute(select(datasets.c.dataset_id).where(datasets.c.dataset_id == dataset_id)).first()
-            if not exists:
-                conn.execute(insert(datasets).values(
+            # Seed/default dataset registration is idempotent across processes.
+            # A SELECT followed by INSERT races on a cold registry; perform both
+            # deterministic-key inserts atomically and let only the version
+            # winner materialize cases and the creation audit.
+            if self.engine.dialect.name == "postgresql":
+                from sqlalchemy.dialects.postgresql import insert as dialect_insert
+            elif self.engine.dialect.name == "sqlite":
+                from sqlalchemy.dialects.sqlite import insert as dialect_insert
+            else:
+                raise RuntimeError("unsupported_harness_database")
+            conn.execute(
+                dialect_insert(datasets).values(
                     dataset_id=dataset_id,
                     name=name,
                     description=description,
                     created_at=now,
-                ))
-            version_exists = conn.execute(
-                select(dataset_versions.c.dataset_version_id).where(
-                    dataset_versions.c.dataset_version_id == dataset_version_id
-                )
-            ).first()
-            if version_exists:
+                ).on_conflict_do_nothing()
+            )
+            inserted = conn.execute(
+                dialect_insert(dataset_versions).values(
+                    dataset_version_id=dataset_version_id,
+                    dataset_id=dataset_id,
+                    version=version or digest[:12],
+                    content_hash=digest,
+                    created_at=now,
+                ).on_conflict_do_nothing().returning(dataset_versions.c.dataset_version_id)
+            ).scalar_one_or_none()
+            # psycopg may report rowcount=-1 for an INSERT; RETURNING is the
+            # authoritative indication that this transaction won registration.
+            if inserted is None:
                 return dataset_version_id
-            conn.execute(insert(dataset_versions).values(
-                dataset_version_id=dataset_version_id,
-                dataset_id=dataset_id,
-                version=version or digest[:12],
-                content_hash=digest,
-                created_at=now,
-            ))
             conn.execute(insert(dataset_cases), [
                 {
                     "row_id": new_id("case"),

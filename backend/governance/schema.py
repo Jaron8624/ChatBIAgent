@@ -91,16 +91,23 @@ Index(
 )
 
 
-def migrate(engine):
-    """Add indexes to existing tables and backfill once without changing events."""
+def migrate(engine, *, base=None):
+    """Serialize inspection, schema creation and initial backfill on the same connection."""
     from harness.models import utc_now
 
-    metadata.create_all(engine)
-    for table in metadata.sorted_tables:
-        for index in table.indexes:
-            index.create(engine, checkfirst=True)
-    marker = "migration_rule_usage_v1"
     with engine.begin() as conn:
+        if engine.dialect.name == "sqlite":
+            if not conn.connection.driver_connection.in_transaction:
+                conn.exec_driver_sql("BEGIN IMMEDIATE")
+        elif engine.dialect.name == "postgresql":
+            conn.exec_driver_sql("SELECT pg_advisory_xact_lock(72946125)")
+        if base is not None:
+            base.create_all(conn)
+        metadata.create_all(conn)
+        for table in metadata.sorted_tables:
+            for index in table.indexes:
+                index.create(conn, checkfirst=True)
+        marker = "migration_rule_usage_v1"
         if conn.execute(select(records.c.id).where(records.c.id == marker)).first():
             return
         stream = conn.execute(select(events)).mappings()

@@ -19,7 +19,7 @@ from core.task_routing import describe_task
 from infra.async_io import run_blocking
 
 
-async def run_sequence(query, execute, load_progress=None, save_progress=None):
+async def run_sequence(query, execute, load_progress=None, save_progress=None, on_tool_event=None):
     task=describe_task(query)
     if task.dependency!='sequential' or len(task.steps)!=2:
         return None
@@ -57,6 +57,8 @@ async def run_sequence(query, execute, load_progress=None, save_progress=None):
         if save_progress:
             await save_progress({'mode':'semantic_sequence','query':query,'tool_calls':copy.deepcopy(calls),'next_iteration':len(calls)+1})
 
+    restored_ids=set()
+
     async def run_step(compiled):
         signature=compiled['sql']
         cached=next((c for c in calls if c.get('signature')==signature and c.get('ok')),None)
@@ -66,26 +68,34 @@ async def run_sequence(query, execute, load_progress=None, save_progress=None):
             result=ValidationResult(ok=payload['ok'],sql=payload['sql'],rows=payload['rows'],columns=payload['columns'],warnings=payload['warnings'],repaired=payload.get('repaired',False))
             if not result.ok or result.repaired or result.warnings:
                 raise ValueError('Cached dependent query needs review')
+            restored_ids.add(cached.get("call_id"))
             return result
         event={'call_id':uuid.uuid4().hex,'tool':'execute_sql_guarded','args':{'sql':signature,'query':query},'signature':signature,'side_effect':'read_only','status':'started','ok':False,'started_at':datetime.now(timezone.utc).isoformat()}
+        from infra.agent_runtime import reserve_tool, tool_execution
+        await reserve_tool("execute_sql")
         calls.append(event)
         await persist()
+        if on_tool_event:
+            await on_tool_event("tool_start",event)
         started=time.perf_counter()
         try:
-            result=await execute(signature,query)
+            with tool_execution("execute_sql", "read_only", admitted=True):
+                result=await execute(signature,query)
             event.update(status='success' if result.ok else 'error',ok=result.ok,result=result.to_json())
-        except Exception as exc:
+        except BaseException as exc:
             event.update(status='error',error=type(exc).__name__)
-            await persist()
             raise
-        event.update(duration_ms=(time.perf_counter()-started)*1000,finished_at=datetime.now(timezone.utc).isoformat())
-        await persist()
+        finally:
+            event.update(duration_ms=(time.perf_counter()-started)*1000,finished_at=datetime.now(timezone.utc).isoformat())
+            await persist()
+            if on_tool_event:
+                await on_tool_event("tool_result",event)
         if not result.ok or result.repaired or result.warnings:
             raise ValueError('Dependent query failed guarded execution or needs review')
         return result
 
     def finished(answer,reason='final'):
-        return {'answer':answer,'iterations':len(calls),'tool_calls':calls,'trace':[], 'termination_reason':reason,'semantic_sequence':True,'forced_final':False}
+        return {'answer':answer,'iterations':len(calls),'tool_calls':[{**call, **({'restored':True} if call.get('call_id') in restored_ids else {})} for call in calls],'trace':[], 'termination_reason':reason,'semantic_sequence':True,'forced_final':False}
 
     first_result=await run_step(first)
     dimension_index=first_result.columns.index('customer_state')

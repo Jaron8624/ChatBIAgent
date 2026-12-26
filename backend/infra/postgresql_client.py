@@ -55,10 +55,19 @@ async def ensure_database_exists(dsn: str) -> None:
             user=user, password=password, host=host, port=port, database="postgres"
         )
         try:
-            await conn.execute('CREATE DATABASE "' + db_name.replace('"', '""') + '"')
+            # CREATE DATABASE cannot run inside a transaction. Serialize on the
+            # maintenance connection and recheck after obtaining the session lock.
+            await conn.execute(
+                "SELECT pg_advisory_lock(hashtextextended($1, 0))",
+                "nexusmind:create_database:" + db_name,
+            )
+            if not await conn.fetchval("SELECT 1 FROM pg_database WHERE datname = $1", db_name):
+                await conn.execute('CREATE DATABASE "' + db_name.replace('"', '""') + '"')
+                logger.info(f"Created database: {db_name}")
         finally:
+            # Closing the dedicated connection releases the session advisory lock,
+            # even when CREATE DATABASE fails or the task is cancelled.
             await conn.close()
-        logger.info(f"Created database: {db_name}")
 
 
 _global_postgresql_client = None
@@ -166,140 +175,145 @@ class PostgreSQLParentClient:
                             raise RuntimeError("database_schema_version_mismatch")
                         self._pool_initialized = True
                         return
-                    await conn.execute(
-                        """
-                        -- 1. 用户表
-                        CREATE TABLE IF NOT EXISTS users (
-                            user_id SERIAL PRIMARY KEY,
-                            user_profile TEXT,
-                            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-                        );
+                    # DDL IF NOT EXISTS alone is not safe under concurrent
+                    # PostgreSQL catalog creation. Serialize bootstrap on the
+                    # database transaction and release automatically on rollback.
+                    async with conn.transaction():
+                        await conn.execute("SELECT pg_advisory_xact_lock(72946124)")
+                        await conn.execute(
+                            """
+                            -- 1. 用户表
+                            CREATE TABLE IF NOT EXISTS users (
+                                user_id SERIAL PRIMARY KEY,
+                                user_profile TEXT,
+                                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                            );
 
-                        -- 2. 知识库表（关联用户，支持级联删除）
-                        CREATE TABLE IF NOT EXISTS knowledge_bases (
-                            knowledge_base_id VARCHAR(128) NOT NULL,
-                            user_id INTEGER NOT NULL,
-                            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                            PRIMARY KEY (knowledge_base_id, user_id),
-                            FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
-                        );
+                            -- 2. 知识库表（关联用户，支持级联删除）
+                            CREATE TABLE IF NOT EXISTS knowledge_bases (
+                                knowledge_base_id VARCHAR(128) NOT NULL,
+                                user_id INTEGER NOT NULL,
+                                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                                PRIMARY KEY (knowledge_base_id, user_id),
+                                FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
+                            );
 
-                        -- 3. 文件信息表（关联知识库和用户，支持级联删除）
-                        CREATE TABLE IF NOT EXISTS file_metadata (
-                            file_hash VARCHAR(64) NOT NULL,
-                            file_name VARCHAR(255) NOT NULL,
-                            knowledge_base_id VARCHAR(128) NOT NULL,
-                            user_id INTEGER NOT NULL,
-                            uploaded_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                            PRIMARY KEY (file_hash, knowledge_base_id, user_id),
-                            FOREIGN KEY (knowledge_base_id, user_id) REFERENCES knowledge_bases(knowledge_base_id, user_id) ON DELETE CASCADE
-                        );               
+                            -- 3. 文件信息表（关联知识库和用户，支持级联删除）
+                            CREATE TABLE IF NOT EXISTS file_metadata (
+                                file_hash VARCHAR(64) NOT NULL,
+                                file_name VARCHAR(255) NOT NULL,
+                                knowledge_base_id VARCHAR(128) NOT NULL,
+                                user_id INTEGER NOT NULL,
+                                uploaded_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                                PRIMARY KEY (file_hash, knowledge_base_id, user_id),
+                                FOREIGN KEY (knowledge_base_id, user_id) REFERENCES knowledge_bases(knowledge_base_id, user_id) ON DELETE CASCADE
+                            );
                         
-                        -- 4. 父块表（关联文件，支持级联删除）
-                        CREATE TABLE IF NOT EXISTS parent_chunks (
-                            parent_id VARCHAR(128) NOT NULL,
-                            knowledge_base_id VARCHAR(128) NOT NULL,
-                            user_id INTEGER NOT NULL,
-                            text TEXT NOT NULL,
-                            file_name VARCHAR(255) NOT NULL,
-                            file_hash VARCHAR(64) NOT NULL,
-                            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                            PRIMARY KEY (parent_id, knowledge_base_id, user_id),
-                            FOREIGN KEY (file_hash, knowledge_base_id, user_id) REFERENCES file_metadata(file_hash, knowledge_base_id, user_id) ON DELETE CASCADE
-                        );
+                            -- 4. 父块表（关联文件，支持级联删除）
+                            CREATE TABLE IF NOT EXISTS parent_chunks (
+                                parent_id VARCHAR(128) NOT NULL,
+                                knowledge_base_id VARCHAR(128) NOT NULL,
+                                user_id INTEGER NOT NULL,
+                                text TEXT NOT NULL,
+                                file_name VARCHAR(255) NOT NULL,
+                                file_hash VARCHAR(64) NOT NULL,
+                                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                                PRIMARY KEY (parent_id, knowledge_base_id, user_id),
+                                FOREIGN KEY (file_hash, knowledge_base_id, user_id) REFERENCES file_metadata(file_hash, knowledge_base_id, user_id) ON DELETE CASCADE
+                            );
                         
-                        -- 5. 块哈希表（关联文件，支持级联删除）
-                        CREATE TABLE IF NOT EXISTS chunk_hashes (
-                            chunk_hash VARCHAR(64) NOT NULL,
-                            file_hash VARCHAR(64) NOT NULL,
-                            knowledge_base_id VARCHAR(128) NOT NULL,
-                            user_id INTEGER NOT NULL,
-                            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                            PRIMARY KEY (chunk_hash, file_hash, knowledge_base_id, user_id),
-                            FOREIGN KEY (file_hash, knowledge_base_id, user_id) REFERENCES file_metadata(file_hash, knowledge_base_id, user_id) ON DELETE CASCADE
+                            -- 5. 块哈希表（关联文件，支持级联删除）
+                            CREATE TABLE IF NOT EXISTS chunk_hashes (
+                                chunk_hash VARCHAR(64) NOT NULL,
+                                file_hash VARCHAR(64) NOT NULL,
+                                knowledge_base_id VARCHAR(128) NOT NULL,
+                                user_id INTEGER NOT NULL,
+                                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                                PRIMARY KEY (chunk_hash, file_hash, knowledge_base_id, user_id),
+                                FOREIGN KEY (file_hash, knowledge_base_id, user_id) REFERENCES file_metadata(file_hash, knowledge_base_id, user_id) ON DELETE CASCADE
+                            );
+                            -- 6. 原始对话表（可以通过summary_id找出来）
+                            CREATE TABLE IF NOT EXISTS raw_conversations (
+                            id VARCHAR(50) PRIMARY KEY,
+                            user_id INT NOT NULL,
+                            thread_id VARCHAR(50) NOT NULL,
+                            tenant_id VARCHAR(160) NOT NULL DEFAULT 'default',
+                            turn_id VARCHAR(64),
+                            summary_id VARCHAR(50) NULL,
+                            role VARCHAR(10) NOT NULL,
+                            content TEXT NOT NULL,
+                            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                         );
-                        -- 6. 原始对话表（可以通过summary_id找出来）
-                        CREATE TABLE IF NOT EXISTS raw_conversations (
-                        id VARCHAR(50) PRIMARY KEY,
-                        user_id INT NOT NULL,
-                        thread_id VARCHAR(50) NOT NULL,
-                        tenant_id VARCHAR(160) NOT NULL DEFAULT 'default',
-                        turn_id VARCHAR(64),
-                        summary_id VARCHAR(50) NULL,
-                        role VARCHAR(10) NOT NULL,
-                        content TEXT NOT NULL,
-                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-                    );
 
-                    ALTER TABLE raw_conversations
-                        ADD COLUMN IF NOT EXISTS tenant_id VARCHAR(160) NOT NULL DEFAULT 'default';
-                    ALTER TABLE raw_conversations
-                        ADD COLUMN IF NOT EXISTS turn_id VARCHAR(64);
-                    ALTER TABLE raw_conversations
-                        ADD COLUMN IF NOT EXISTS domain_id VARCHAR(100) NOT NULL DEFAULT 'default';
+                        ALTER TABLE raw_conversations
+                            ADD COLUMN IF NOT EXISTS tenant_id VARCHAR(160) NOT NULL DEFAULT 'default';
+                        ALTER TABLE raw_conversations
+                            ADD COLUMN IF NOT EXISTS turn_id VARCHAR(64);
+                        ALTER TABLE raw_conversations
+                            ADD COLUMN IF NOT EXISTS domain_id VARCHAR(100) NOT NULL DEFAULT 'default';
 
-                    -- 独立创建索引，加速查询
-                    CREATE INDEX IF NOT EXISTS idx_user_created ON raw_conversations(user_id, created_at); -- 加速查询：查询某用户的所有对话
-                    CREATE INDEX IF NOT EXISTS idx_thread_created ON raw_conversations(thread_id, created_at); -- 加速查询：查询某会话的所有对话
-                    CREATE INDEX IF NOT EXISTS idx_raw_conversation_scope
-                        ON raw_conversations(tenant_id, user_id, thread_id, summary_id);
-                    CREATE UNIQUE INDEX IF NOT EXISTS idx_raw_conversation_turn_role
-                        ON raw_conversations(tenant_id, user_id, thread_id, turn_id, role)
-                        WHERE turn_id IS NOT NULL;
-                    CREATE INDEX IF NOT EXISTS idx_summary_id ON raw_conversations(summary_id);    -- 加速查询：根据摘要ID查找所有对话
+                        -- 独立创建索引，加速查询
+                        CREATE INDEX IF NOT EXISTS idx_user_created ON raw_conversations(user_id, created_at); -- 加速查询：查询某用户的所有对话
+                        CREATE INDEX IF NOT EXISTS idx_thread_created ON raw_conversations(thread_id, created_at); -- 加速查询：查询某会话的所有对话
+                        CREATE INDEX IF NOT EXISTS idx_raw_conversation_scope
+                            ON raw_conversations(tenant_id, user_id, thread_id, summary_id);
+                        CREATE UNIQUE INDEX IF NOT EXISTS idx_raw_conversation_turn_role
+                            ON raw_conversations(tenant_id, user_id, thread_id, turn_id, role)
+                            WHERE turn_id IS NOT NULL;
+                        CREATE INDEX IF NOT EXISTS idx_summary_id ON raw_conversations(summary_id);    -- 加速查询：根据摘要ID查找所有对话
 
-                    -- 会话归属登记只保存身份和生命周期，不保存聊天正文。
-                    -- 即使快照已清理，仍可核验删除请求，并阻止已删除会话被重新写入。
-                    CREATE TABLE IF NOT EXISTS nexusmind_session_registry (
-                        session_id VARCHAR(128) PRIMARY KEY,
-                        user_id INT NOT NULL,
-                        tenant_id VARCHAR(160) NOT NULL DEFAULT 'default',
-                        status VARCHAR(16) NOT NULL DEFAULT 'active'
-                            CHECK (status IN ('active', 'deleted')),
-                        created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                        updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                        deleted_at TIMESTAMP NULL
-                    );
-                    CREATE INDEX IF NOT EXISTS idx_nexusmind_session_owner
-                        ON nexusmind_session_registry(tenant_id, user_id, updated_at DESC);
+                        -- 会话归属登记只保存身份和生命周期，不保存聊天正文。
+                        -- 即使快照已清理，仍可核验删除请求，并阻止已删除会话被重新写入。
+                        CREATE TABLE IF NOT EXISTS nexusmind_session_registry (
+                            session_id VARCHAR(128) PRIMARY KEY,
+                            user_id INT NOT NULL,
+                            tenant_id VARCHAR(160) NOT NULL DEFAULT 'default',
+                            status VARCHAR(16) NOT NULL DEFAULT 'active'
+                                CHECK (status IN ('active', 'deleted')),
+                            created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                            updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                            deleted_at TIMESTAMP NULL
+                        );
+                        CREATE INDEX IF NOT EXISTS idx_nexusmind_session_owner
+                            ON nexusmind_session_registry(tenant_id, user_id, updated_at DESC);
 
-                    -- 为升级前仍有原始对话的会话补登记，便于持久化归属校验。
-                    INSERT INTO nexusmind_session_registry(session_id, user_id, tenant_id)
-                    SELECT DISTINCT thread_id, user_id, COALESCE(tenant_id, 'default')
-                    FROM raw_conversations
-                    ON CONFLICT (session_id) DO NOTHING;
-                    """
-                    )
-                    # 为5个表创建6个索引，加速多表关联查询和过滤操作
-                    await conn.execute(
+                        -- 为升级前仍有原始对话的会话补登记，便于持久化归属校验。
+                        INSERT INTO nexusmind_session_registry(session_id, user_id, tenant_id)
+                        SELECT DISTINCT thread_id, user_id, COALESCE(tenant_id, 'default')
+                        FROM raw_conversations
+                        ON CONFLICT (session_id) DO NOTHING;
                         """
-                        -- 索引优化
-                        CREATE INDEX IF NOT EXISTS idx_file_kb_user_time ON file_metadata(knowledge_base_id, user_id, uploaded_at DESC);-- 加速查询：查询某知识库下某用户的所有文件,同时支持 WHERE 条件和 ORDER BY
-                        CREATE INDEX IF NOT EXISTS idx_parent_kb_user ON parent_chunks(knowledge_base_id, user_id);-- 加速查询：查询某用户在某知识库中的所有父块
-                        CREATE INDEX IF NOT EXISTS idx_parent_file_hash ON parent_chunks(file_hash);-- 加速查询：根据文件哈希查找所有父块
-                        CREATE INDEX IF NOT EXISTS idx_chunk_hash ON chunk_hashes(chunk_hash);-- 加速查询：快速查找特定哈希值的块（用于去重）
-                        CREATE INDEX IF NOT EXISTS idx_chunk_file_hash ON chunk_hashes(file_hash, knowledge_base_id, user_id);-- 复合索引：加速多条件查询，场景：查找某文件在特定知识库中的所有块哈希
-                        CREATE INDEX IF NOT EXISTS idx_kb_user ON knowledge_bases(user_id);-- 加速查询：查询某用户的所有知识库
-                    """
-                    )
+                        )
+                        # 为5个表创建6个索引，加速多表关联查询和过滤操作
+                        await conn.execute(
+                            """
+                            -- 索引优化
+                            CREATE INDEX IF NOT EXISTS idx_file_kb_user_time ON file_metadata(knowledge_base_id, user_id, uploaded_at DESC);-- 加速查询：查询某知识库下某用户的所有文件,同时支持 WHERE 条件和 ORDER BY
+                            CREATE INDEX IF NOT EXISTS idx_parent_kb_user ON parent_chunks(knowledge_base_id, user_id);-- 加速查询：查询某用户在某知识库中的所有父块
+                            CREATE INDEX IF NOT EXISTS idx_parent_file_hash ON parent_chunks(file_hash);-- 加速查询：根据文件哈希查找所有父块
+                            CREATE INDEX IF NOT EXISTS idx_chunk_hash ON chunk_hashes(chunk_hash);-- 加速查询：快速查找特定哈希值的块（用于去重）
+                            CREATE INDEX IF NOT EXISTS idx_chunk_file_hash ON chunk_hashes(file_hash, knowledge_base_id, user_id);-- 复合索引：加速多条件查询，场景：查找某文件在特定知识库中的所有块哈希
+                            CREATE INDEX IF NOT EXISTS idx_kb_user ON knowledge_bases(user_id);-- 加速查询：查询某用户的所有知识库
+                        """
+                        )
 
-                    from rag.knowledge_consistency import DDL
-                    await conn.execute(DDL)
-                    from rag.jobs import DDL as JOB_DDL
-                    await conn.execute(JOB_DDL)
-                    from rag.index_contract import DDL as INDEX_DDL
-                    await conn.execute(INDEX_DDL)
-                    from memory.managed_store import DDL as MEMORY_DDL
-                    await conn.execute(MEMORY_DDL)
-                    await conn.execute("""CREATE TABLE IF NOT EXISTS mcp_pending_approvals (
-                        ticket_hash BYTEA PRIMARY KEY, binding BYTEA NOT NULL, expires_at TIMESTAMPTZ NOT NULL
-                    );
-                    CREATE INDEX IF NOT EXISTS mcp_pending_expiry ON mcp_pending_approvals(expires_at);""")
-                    await conn.execute("""CREATE TABLE IF NOT EXISTS nexusmind_schema_versions (
-                        version INTEGER PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now());
-                        INSERT INTO nexusmind_schema_versions(version) VALUES(4) ON CONFLICT DO NOTHING;""")
+                        from rag.knowledge_consistency import DDL
+                        await conn.execute(DDL)
+                        from rag.jobs import DDL as JOB_DDL
+                        await conn.execute(JOB_DDL)
+                        from rag.index_contract import DDL as INDEX_DDL
+                        await conn.execute(INDEX_DDL)
+                        from memory.managed_store import DDL as MEMORY_DDL
+                        await conn.execute(MEMORY_DDL)
+                        await conn.execute("""CREATE TABLE IF NOT EXISTS mcp_pending_approvals (
+                            ticket_hash BYTEA PRIMARY KEY, binding BYTEA NOT NULL, expires_at TIMESTAMPTZ NOT NULL
+                        );
+                        CREATE INDEX IF NOT EXISTS mcp_pending_expiry ON mcp_pending_approvals(expires_at);""")
+                        await conn.execute("""CREATE TABLE IF NOT EXISTS nexusmind_schema_versions (
+                            version INTEGER PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now());
+                            INSERT INTO nexusmind_schema_versions(version) VALUES(4) ON CONFLICT DO NOTHING;""")
 
                 self._pool_initialized = True
                 logger.info("PostgreSQL client initialized successfully")

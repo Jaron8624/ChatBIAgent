@@ -11,12 +11,14 @@ import os
 import asyncio
 from dataclasses import dataclass
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from typing import Any, AsyncIterator
 from types import SimpleNamespace
 
 logger = logging.getLogger(__name__)
 
 SESSION_CHECKPOINT_NS = "session"
+_owned_execution_locks = ContextVar("owned_graph_sessions", default={})
 
 
 def checkpoint_event_loop_factory(use_subprocess: bool = False):
@@ -116,10 +118,14 @@ class GraphCheckpointerManager:
         self.execution_pool = None
         self.snapshot_pool = None
         self.saver = None
+        self._initialize_lock = asyncio.Lock()
 
     async def initialize(self, dsn: str | None = None) -> None:
-        if self.saver is not None:
-            return
+        async with self._initialize_lock:
+            if self.saver is None:
+                await self._initialize(dsn)
+
+    async def _initialize(self, dsn: str | None = None) -> None:
         if os.name == "nt" and isinstance(asyncio.get_running_loop(), asyncio.ProactorEventLoop):
             raise RuntimeError(
                 "Windows PostgreSQL Checkpointer 需要 SelectorEventLoop。"
@@ -224,10 +230,8 @@ class GraphCheckpointerManager:
                 pool, serde=EncryptedCheckpointSerializer()
             )
             production = os.getenv("NEXUSMIND_ENV") == "production" and os.getenv("NEXUSMIND_SCHEMA_BOOTSTRAP") != "true"
-            if not production:
-                await saver.setup()
-            async with pool.connection() as conn:
-                if production:
+            if production:
+                async with pool.connection() as conn:
                     cursor = await conn.execute("""SELECT to_regclass('checkpoints') IS NOT NULL
                         AND to_regclass('checkpoint_blobs') IS NOT NULL
                         AND to_regclass('checkpoint_writes') IS NOT NULL
@@ -235,22 +239,50 @@ class GraphCheckpointerManager:
                         AND to_regclass('nexusmind_session_events') IS NOT NULL
                         AND to_regclass('nexusmind_session_inbox') IS NOT NULL
                         AND to_regclass('nexusmind_run_instructions') IS NOT NULL
-                        AND to_regclass('nexusmind_inbox_policy') IS NOT NULL AS ready""")
+                        AND to_regclass('nexusmind_inbox_policy') IS NOT NULL
+                        AND to_regclass('nexusmind_turn_requests') IS NOT NULL
+                        AND EXISTS (SELECT 1 FROM information_schema.columns
+                           WHERE table_name='nexusmind_session_events' AND column_name='event_key') AS ready""")
                     if not (await cursor.fetchone())["ready"]:
                         raise RuntimeError("run_explicit_checkpoint_migration_first")
-                else:
-                    await conn.execute(
-                    """
-                    CREATE TABLE IF NOT EXISTS nexusmind_checkpoint_threads (
-                        thread_id TEXT PRIMARY KEY,
-                        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-                    )
-                    """
-                    )
-                    from infra.session_events import SCHEMA as SESSION_EVENT_SCHEMA
-                    await conn.execute(SESSION_EVENT_SCHEMA)
-                    from infra.session_inbox import SCHEMA as SESSION_INBOX_SCHEMA
-                    await conn.execute(SESSION_INBOX_SCHEMA)
+            else:
+                # saver.setup uses its own pool connection and autocommit; use
+                # a separate execution-pool session lock for cross-instance DDL.
+                # Do not hold the saver pool's only slot while setup acquires it.
+                async with execution_pool.connection() as lock_conn:
+                    acquired = False
+                    try:
+                        # An active blocking lock SELECT holds a virtual XID.
+                        # LangGraph setup contains CREATE INDEX CONCURRENTLY,
+                        # which can wait for that very XID. Poll in autocommit
+                        # mode instead, sleeping only outside a SQL statement.
+                        async with asyncio.timeout(180):
+                            while not acquired:
+                                row = await (await lock_conn.execute(
+                                    "SELECT pg_try_advisory_lock(72946126) AS locked"
+                                )).fetchone()
+                                acquired = bool(row and row["locked"])
+                                if not acquired:
+                                    await asyncio.sleep(.2)
+                        await saver.setup()
+                        async with pool.connection() as conn, conn.transaction():
+                            await conn.execute("""
+                            CREATE TABLE IF NOT EXISTS nexusmind_checkpoint_threads (
+                                thread_id TEXT PRIMARY KEY,
+                                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                            )
+                            """)
+                            from infra.session_events import SCHEMA as SESSION_EVENT_SCHEMA
+                            await conn.execute(SESSION_EVENT_SCHEMA)
+                            from infra.session_inbox import SCHEMA as SESSION_INBOX_SCHEMA
+                            await conn.execute(SESSION_INBOX_SCHEMA)
+                    finally:
+                        if acquired:
+                            try:
+                                await lock_conn.execute("SELECT pg_advisory_unlock(72946126)")
+                            except BaseException:
+                                await lock_conn.close()
+                                raise
             self.pool = pool
             self.execution_pool = execution_pool
             self.snapshot_pool = snapshot_pool
@@ -267,6 +299,15 @@ class GraphCheckpointerManager:
 
     @asynccontextmanager
     async def session_lock(self, thread_id: str) -> AsyncIterator[None]:
+        # The same task can enter an execution helper while holding the owner
+        # lock. A child task inheriting the context must still acquire its own
+        # lock; identity of the task, not the copied ContextVar, is authoritative.
+        key = (id(self), thread_id)
+        task = asyncio.current_task()
+        owned = _owned_execution_locks.get()
+        if owned.get(key) is task and task is not None:
+            yield
+            return
         lock_pool = self.snapshot_pool if thread_id.endswith(":snapshot") else self.execution_pool
         if lock_pool is None:
             raise RuntimeError("LangGraph 检查点尚未初始化")
@@ -283,9 +324,11 @@ class GraphCheckpointerManager:
                 raise
             if not row or not row["locked"]:
                 raise GraphCheckpointBusy("该会话已有请求正在运行，请稍后再试")
+            token = _owned_execution_locks.set({**owned,key:task})
             try:
                 yield
             finally:
+                _owned_execution_locks.reset(token)
                 try:
                     await conn.execute(
                         "SELECT pg_advisory_unlock(hashtextextended(%s, 0))",
@@ -327,6 +370,7 @@ class GraphCheckpointerManager:
                         )
                 async with self.pool.connection() as conn:
                     await conn.execute("DELETE FROM nexusmind_session_events WHERE owner_thread=%s", (thread_id,))
+                    await conn.execute("UPDATE nexusmind_turn_requests SET status='deleted' WHERE owner_thread=%s", (thread_id,))
                     await conn.execute("DELETE FROM nexusmind_session_inbox WHERE owner_thread=%s", (thread_id,))
                     await conn.execute("DELETE FROM nexusmind_run_instructions WHERE owner_thread=%s", (thread_id,))
                     await conn.execute("DELETE FROM nexusmind_inbox_policy WHERE owner_thread=%s", (thread_id,))

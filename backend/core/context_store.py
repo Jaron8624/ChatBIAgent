@@ -18,6 +18,7 @@
 """
 
 import json
+from hashlib import sha256
 import os
 import re
 import time
@@ -47,7 +48,7 @@ MAX_GUEST_ARCHIVE_CHARS = 2_000_000
 _request_identity: ContextVar[Optional[tuple[int, str, str]]] = ContextVar(
     "context_store_identity", default=None
 )
-class _GuestArchive(dict[str, str]):
+class _GuestArchive(dict[str, tuple[str, str]]):
     closed = False
 
 
@@ -77,6 +78,46 @@ def require_tool_identity() -> tuple[int, str, str]:
     if identity is None or identity[0] <= 0:
         raise PermissionError("私有工具需要服务端认证身份")
     return identity
+
+
+# Explicit migration boundary. Legacy archives only proved the owner, not
+# the business authorization that existed when content was produced. They are
+# never promoted into a new project/policy automatically.
+_OFFLINE_OWNER_SCOPE = "offline-owner-v1"
+
+
+def _governance_scope(identity) -> str:
+    from governance.context import current
+    ctx = current()
+    if ctx is None:
+        if os.getenv("NEXUSMIND_ENV") == "production":
+            raise PermissionError("context_archive_missing_business_scope")
+        # Direct, isolated compatibility tests retain the original owner-only
+        # path, but cannot read or create a production-governed archive.
+        return _OFFLINE_OWNER_SCOPE
+    if identity[:2] != (ctx.user_id, ctx.tenant) or not ctx.policy_hash:
+        raise PermissionError("context_archive_business_scope_mismatch")
+    # Include the effective policy itself against accidental mutation of
+    # nested policy values after resolution, as well as all governance fields.
+    value = [identity, ctx.domain, ctx.project, ctx.team, ctx.role,
+             ctx.experience, ctx.policy_hash, ctx.policy]
+    try:
+        encoded = json.dumps(value, ensure_ascii=False, sort_keys=True,
+                             separators=(",", ":"), allow_nan=False).encode()
+    except (TypeError, ValueError) as exc:
+        raise PermissionError("context_archive_invalid_business_scope") from exc
+    return "governed-v1:" + sha256(encoded).hexdigest()
+
+
+def _check_record_scope(record, current_scope):
+    stored = record.get("governance_scope")
+    if stored is None:
+        # No inferred migration for old owner-only data. Preserve offline
+        # backward compatibility only for a request that has no business ctx.
+        if current_scope != _OFFLINE_OWNER_SCOPE:
+            raise PermissionError("context_archive_legacy_scope_unverified")
+    elif not isinstance(stored, str) or stored != current_scope:
+        raise PermissionError("context_archive_scope_changed")
 
 
 def _cipher() -> Fernet:
@@ -146,14 +187,15 @@ class ContextStore:
             raise PermissionError("缺少可信请求身份，拒绝存档")
         if len(content) > MAX_CONTENT_CHARS:
             raise ValueError("内容超过归档容量上限，拒绝截断原文")
+        scope = _governance_scope(identity)
         ref_id = f"ctx_{uuid.uuid4().hex[:20]}"
         if identity[0] == 0:
             archives = _guest_archives.get()
             if archives is None or archives.closed:
                 raise PermissionError("游客上下文只在当前请求内有效")
-            if len(content) + sum(map(len, archives.values())) > MAX_GUEST_ARCHIVE_CHARS or len(archives) >= 64:
+            if len(content) + sum(len(value[1]) for value in archives.values()) > MAX_GUEST_ARCHIVE_CHARS or len(archives) >= 64:
                 raise ValueError("游客请求上下文归档已达容量上限")
-            archives[ref_id] = content
+            archives[ref_id] = (scope, content)
             return ref_id
         cipher = _cipher()
         if time.time() - self._last_cleanup > 3600:
@@ -163,6 +205,8 @@ class ContextStore:
             "user_id": identity[0],
             "tenant_id": identity[1],
             "session_id": identity[2],
+            "archive_version": 2,
+            "governance_scope": scope,
             "source": source,          # 来源：tool_result / transcript / image 等
             "query": query[:200],       # 触发该内容的查询（便于模型判断相关性）
             "content": content,
@@ -206,11 +250,14 @@ class ContextStore:
         identity = _request_identity.get()
         if identity is None:
             raise PermissionError("缺少可信请求身份，拒绝取回")
+        scope = _governance_scope(identity)
         if identity[0] == 0:
             archives = _guest_archives.get()
-            if archives is None or ref_id not in archives:
+            if archives is None or archives.closed or ref_id not in archives:
                 raise PermissionError("游客引用不属于当前请求")
-            content = archives[ref_id]
+            saved_scope, content = archives[ref_id]
+            if saved_scope != scope:
+                raise PermissionError("context_archive_scope_changed")
         else:
             if not path.exists():
                 return json.dumps(
@@ -226,6 +273,7 @@ class ContextStore:
                 raise ValueError("上下文存档无法解密") from exc
             if (record.get("user_id"), record.get("tenant_id"), record.get("session_id")) != identity:
                 raise PermissionError("无权读取此上下文")
+            _check_record_scope(record, scope)
             content = record["content"]
 
         def page(selected, **metadata):

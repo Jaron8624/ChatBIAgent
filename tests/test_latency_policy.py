@@ -355,4 +355,31 @@ class SQLThreadContext(unittest.IsolatedAsyncioTestCase):
             self.assertTrue((await guard.run('SELECT COUNT(*) FROM orders')).ok)
 
 
+    async def test_guard_stream_correlates_real_attempts_and_reserves_each(self):
+        from chatbi.sql_guard import SQLGuardPipeline
+        from infra.agent_runtime import turn
+        guard=SQLGuardPipeline.__new__(SQLGuardPipeline); guard.max_repair_rounds=1
+        guard.validator=SimpleNamespace(validate=lambda sql: [])
+        guard.checker=SimpleNamespace(check=lambda *args: [])
+        guard.repair_agent=SimpleNamespace(repair=unittest.mock.AsyncMock(return_value="SELECT 2"))
+        events=[]
+        async def emit(kind, event):
+            events.append((kind,dict(event)))
+        outcomes=iter(['{"error":"bad query"}','{"columns":["count"],"rows":[[2]]}'])
+        def execute(sql):
+            self.assertEqual(events[-1][0],"tool_start")
+            return next(outcomes)
+        with turn() as scope, patch('chatbi.sql_guard.execute_sql',side_effect=execute):
+            result=await guard.run("SELECT 1",on_tool_event=emit)
+            self.assertEqual(scope.calls,2)
+        self.assertTrue(result.ok)
+        self.assertEqual([kind for kind,_ in events],['tool_start','tool_result','tool_start','tool_result'])
+        self.assertEqual(events[0][1]['call_id'],events[1][1]['call_id'])
+        self.assertEqual(events[2][1]['call_id'],events[3][1]['call_id'])
+        self.assertNotEqual(events[0][1]['call_id'],events[2][1]['call_id'])
+        self.assertEqual([events[i][1]['status'] for i in (1,3)],['failed','success'])
+        self.assertTrue(all('arguments' not in event and 'result' not in event for _,event in events))
+        self.assertEqual(len(result.execution_events),2)
+
+
 if __name__=='__main__':unittest.main()

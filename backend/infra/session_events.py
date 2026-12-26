@@ -1,7 +1,7 @@
 """Encrypted journal of the events an authenticated chat client was sent."""
 import json
 import logging
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import anyio
 from starlette.responses import StreamingResponse
@@ -33,6 +33,23 @@ CREATE INDEX IF NOT EXISTS idx_nexusmind_session_events_cursor
     ON nexusmind_session_events(owner_thread, event_id);
 CREATE INDEX IF NOT EXISTS idx_nexusmind_session_events_turn
     ON nexusmind_session_events(owner_thread, turn_id, event_id);
+ALTER TABLE nexusmind_session_events ADD COLUMN IF NOT EXISTS event_key TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_nexusmind_session_events_dedup
+    ON nexusmind_session_events(owner_thread, turn_id, event_key);
+CREATE TABLE IF NOT EXISTS nexusmind_turn_requests (
+    owner_principal TEXT NOT NULL,
+    request_id TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    turn_id TEXT NOT NULL,
+    session_id TEXT,
+    owner_thread TEXT,
+    status TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY(owner_principal, request_id)
+);
+CREATE INDEX IF NOT EXISTS idx_nexusmind_turn_requests_owner_thread
+    ON nexusmind_turn_requests(owner_thread, turn_id);
 """
 
 
@@ -131,16 +148,46 @@ class SessionEventJournal:
         saver = self.manager.require_saver()
         content_type, content = saver.serde.dumps_typed(event)
         owner_thread = checkpoint_thread_id(session_id, self.user_id, self.tenant_id)
-        async with self.manager.pool.connection() as conn:
+        # Identity sequences are allocated before commit. A thread-local
+        # advisory transaction lock prevents a later cursor becoming visible
+        # while an earlier event for that *same* thread is still uncommitted.
+        # Gaps between different owner threads are normal.
+        kind = event.get("type")
+        key = kind if kind in {"user", "finished", "recovered", "interrupted"} else None
+        async with self.manager.pool.connection() as conn, conn.transaction():
+            await conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                               (owner_thread + ":events",))
             result = await conn.execute("""
-                INSERT INTO nexusmind_session_events(owner_thread, turn_id, content_type, content)
-                SELECT %s, %s, %s, %s FROM nexusmind_session_registry
+                INSERT INTO nexusmind_session_events(owner_thread, turn_id, content_type, content, event_key)
+                SELECT %s, %s, %s, %s, %s FROM nexusmind_session_registry
                 WHERE session_id=%s AND user_id=%s AND tenant_id=%s AND status='active'
                 FOR SHARE
+                ON CONFLICT (owner_thread,turn_id,event_key) DO NOTHING
                 RETURNING event_id
-            """, (owner_thread, turn_id, content_type, content,
+            """, (owner_thread, turn_id, content_type, content, key,
                   session_id, self.user_id, self.tenant_id))
             row = await result.fetchone()
+            if row is not None and kind in {"finished", "recovered", "interrupted", "recovery_interrupted"}:
+                status = "interrupted" if kind in {"interrupted","recovery_interrupted"} else event.get("status","completed")
+                if status not in {"completed","failed","interrupted","refused","timeout"}:
+                    status = "failed"
+                await conn.execute("""
+                    UPDATE nexusmind_turn_requests SET status=%s,updated_at=NOW()
+                    WHERE owner_thread=%s AND turn_id=%s
+                     AND (status='running' OR (%s='recovered' AND status IN ('failed','interrupted','timeout')))
+                """,(status,owner_thread,turn_id,kind))
+            if row is None and key is not None:
+                duplicate = await (await conn.execute("""
+                    SELECT e.event_id,e.content_type,e.content FROM nexusmind_session_events e
+                    JOIN nexusmind_session_registry owner ON owner.session_id=%s
+                        AND owner.user_id=%s AND owner.tenant_id=%s AND owner.status='active'
+                    WHERE e.owner_thread=%s AND e.turn_id=%s AND e.event_key=%s
+                """, (session_id, self.user_id, self.tenant_id, owner_thread, turn_id, key))).fetchone()
+                if duplicate:
+                    existing = saver.serde.loads_typed((duplicate["content_type"], bytes(duplicate["content"])))
+                    if existing != event:
+                        raise RuntimeError("conflicting_turn_event")
+                    return duplicate["event_id"]
         return row["event_id"] if row else None
 
     async def page(self, session_id: str, after: int, limit: int, *,
@@ -209,6 +256,8 @@ class SessionEventJournal:
             "messages": messages, "branch_preview": preview,
         })
         parent_thread = checkpoint_thread_id(parent_id, self.user_id, self.tenant_id)
+        await conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                           (owner_thread + ":events",))
         result = await conn.execute("""
             INSERT INTO nexusmind_session_events(owner_thread,turn_id,content_type,content)
             SELECT %s,%s,%s,%s FROM nexusmind_session_registry r
@@ -255,7 +304,7 @@ class SessionEventJournal:
                 chunks.append(event.get("content", ""))
         return "".join(chunks), start
 
-    async def record_stream(self, frames, query: str):
+    async def record_stream(self, frames, query: str, *, typed=False, receipt=None):
         """Use the server-issued session ID and commit frames before yielding."""
         session_id = None
         turn_id = uuid4().hex
@@ -269,14 +318,25 @@ class SessionEventJournal:
                     turn_id = event.get("run_id") or turn_id
                     if sid and await self.append(sid, turn_id, {"type": "user", "content": query}) is not None:
                         session_id = sid
+                        if receipt:
+                            await receipt.bind(sid, turn_id)
                 if session_id:
                     sequence = await self.append(session_id, turn_id, event)
                     if sequence is not None:
                         # IDs are global. A gap is meaningful only relative to this stream.
                         link = f": prev {previous}\n" if previous is not None else ""
+                        if typed:
+                            from infra.agent_runtime import project
+                            item = project(session_id, [dict(id=sequence, turn_id=turn_id, event=event)])[0]
+                            # Legacy event fields remain at top level; opt-in clients
+                            # additionally see the stable item/cursor envelope.
+                            frame = f"data: {json.dumps({**event, 'item': item}, ensure_ascii=False)}\n\n"
                         frame = f"id: {sequence}\n{link}{frame}"
                         previous = sequence
-                finished = event.get("type") == "finished"
+                if event.get("type") == "finished":
+                    finished = True
+                    if receipt:
+                        await receipt.finish(event.get("status", "completed"))
                 yield frame
         finally:
             with anyio.move_on_after(3, shield=True):
@@ -286,3 +346,100 @@ class SessionEventJournal:
                         await self.append(session_id, turn_id, {"type": "interrupted"})
                     except Exception:
                         logger.exception("会话中断事件保存失败")
+                if receipt and not finished:
+                    try:
+                        await receipt.finish("interrupted")
+                    except Exception:
+                        logger.exception("执行回执保存失败")
+
+class TurnRequestConflict(RuntimeError):
+    def __init__(self, code, receipt=None):
+        super().__init__(code)
+        self.code = code
+        self.receipt = receipt or {}
+
+
+class TurnReceipt:
+    """Durable idempotency receipt, scoped to the authenticated principal.
+
+    A duplicate never dispatches the model or tools again. The caller gets
+    the existing receipt and can read/recover its canonical session.
+    """
+    def __init__(self, user_id, tenant_id, request_id, manager, principal, run_id):
+        self.user_id = user_id
+        self.tenant_id = tenant_id
+        self.request_id = request_id
+        self.manager = manager
+        self.principal = principal
+        self.run_id = run_id
+        self.session_id = None
+
+    @classmethod
+    async def begin(cls, user_id, tenant_id, request_id, body, context):
+        if user_id <= 0:
+            raise PermissionError("authenticated_turn_required")
+        rid = UUID(str(request_id)).hex
+        manager = get_graph_checkpointer_manager()
+        manager.require_saver()
+        principal = checkpoint_thread_id("__turn_requests__", user_id, tenant_id)
+        # Store only a keyed fingerprint, not the submitted text or parameters.
+        material = dict(body)
+        material.pop("request_id", None)
+        material.pop("protocol", None)
+        # Include the actual resolved policy as well as its version marker in
+        # the keyed fingerprint; the receipt never stores policy contents.
+        material["resolved_policy"] = [context.domain, context.project, context.policy_hash,
+                                      context.team, context.role, context.policy]
+        canonical = json.dumps(material, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+        fingerprint = checkpoint_thread_id("turn-request:" + canonical, user_id, tenant_id)
+        run_id = uuid4().hex
+        async with manager.pool.connection() as conn, conn.transaction():
+            added = await (await conn.execute("""
+                INSERT INTO nexusmind_turn_requests(owner_principal,request_id,fingerprint,turn_id,status)
+                VALUES (%s,%s,%s,%s,'running') ON CONFLICT DO NOTHING RETURNING turn_id
+            """, (principal,rid,fingerprint,run_id))).fetchone()
+            if added is None:
+                row = await (await conn.execute("""
+                    SELECT fingerprint,session_id,turn_id,status FROM nexusmind_turn_requests
+                    WHERE owner_principal=%s AND request_id=%s
+                """, (principal,rid))).fetchone()
+                if not row or row["fingerprint"] != fingerprint:
+                    raise TurnRequestConflict("request_id_conflict")
+                # Don't disclose a deleted session as if still recoverable.
+                receipt = {"turn_id": row["turn_id"], "status": row["status"]}
+                if row["status"] != "deleted" and row["session_id"]:
+                    receipt["session_id"] = row["session_id"]
+                raise TurnRequestConflict("duplicate_turn", receipt)
+        return cls(user_id, tenant_id, rid, manager, principal, run_id)
+
+    async def bind(self, session_id, run_id):
+        if self.run_id != run_id:
+            raise RuntimeError("turn_request_run_mismatch")
+        thread = checkpoint_thread_id(session_id, self.user_id, self.tenant_id)
+        async with self.manager.pool.connection() as conn:
+            row = await (await conn.execute("""
+                UPDATE nexusmind_turn_requests SET session_id=%s,owner_thread=%s,updated_at=NOW()
+                WHERE owner_principal=%s AND request_id=%s AND turn_id=%s AND status='running'
+                    AND (session_id IS NULL OR session_id=%s) RETURNING session_id
+            """,(session_id,thread,self.principal,self.request_id,self.run_id,session_id))).fetchone()
+        if not row:
+            raise RuntimeError("turn_request_bind_failed")
+        self.session_id = session_id
+
+    async def finish(self, status):
+        status = status if status in {"completed", "failed", "interrupted", "refused", "timeout"} else "failed"
+        async with self.manager.pool.connection() as conn:
+            await conn.execute("""
+                UPDATE nexusmind_turn_requests SET status=%s,updated_at=NOW()
+                WHERE owner_principal=%s AND request_id=%s AND turn_id=%s AND status='running'
+            """,(status,self.principal,self.request_id,self.run_id))
+
+    @staticmethod
+    async def recovered(user_id, tenant_id, session_id, run_id):
+        manager = get_graph_checkpointer_manager()
+        thread = checkpoint_thread_id(session_id,user_id,tenant_id)
+        async with manager.pool.connection() as conn:
+            await conn.execute("""
+                UPDATE nexusmind_turn_requests SET status='completed',updated_at=NOW()
+                WHERE owner_thread=%s AND turn_id=%s AND status IN ('running','interrupted','failed','timeout')
+            """,(thread,run_id))

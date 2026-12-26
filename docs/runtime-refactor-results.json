@@ -1,0 +1,2694 @@
+{
+  "baseline_commit": "3f5ae5106953ea2ddb4ca8bef1bd6050d53d1b95",
+  "candidate_patch_sha256": "0552c54d549dd5ff22333c969dee5ddee3fea4814f619eb84d72824e2b8200e2",
+  "data_sha256": {
+    "olist.sqlite": "0204364179a6b9ab1f1ac506b46114187a689fb1ff1f85c79e43e7c85d7c9c6b",
+    "chinook.sqlite": "7651ba378ac2fcd0dfc3c66fb101f7a7eed3ba39a612ec642b96e20702061f15"
+  },
+  "model": "qwen2.5:1.5b",
+  "same_conditions": "Same frozen SQLite snapshots, same original independent SQL oracle, same question order and browser, concurrency 1, 5 isolated browser groups, fresh separate stores, same model and one-token warmup, full end-to-end latency. All 29 questions included. No live personal data or identifiers published. Model call metrics count responses observed by proxy; baseline additionally had an HTTP timeout attempt logged, not counted as a successful response. Cold network/retry outliers cannot be attributed exclusively to code. Strict checks count missing identity/status/start/result telemetry as failures, not reconstructed.",
+  "baseline": {
+    "cases": 29,
+    "answer_passes": 29,
+    "process_tolerant_passes": 29,
+    "process_strict_passes": 0,
+    "replay_exact": 29,
+    "physical_sql_cases": 26,
+    "clarifications_expected": 3,
+    "clarifications_passed": 3,
+    "model_calls": 36,
+    "calls_mean": 1.241,
+    "calls_p50": 1,
+    "calls_p95": 2,
+    "latency_mean": 7.274,
+    "latency_p50": 1.947,
+    "latency_p95": 5.647,
+    "timed_cases": 29,
+    "token_sum_observed": 12763,
+    "usage_missing_calls": 0,
+    "native_tool_responses": 0,
+    "cache_hit_sum_observed": 0,
+    "cache_hit_missing_cases": 29
+  },
+  "candidate": {
+    "cases": 29,
+    "answer_passes": 29,
+    "process_tolerant_passes": 29,
+    "process_strict_passes": 29,
+    "replay_exact": 29,
+    "physical_sql_cases": 26,
+    "clarifications_expected": 3,
+    "clarifications_passed": 3,
+    "model_calls": 36,
+    "calls_mean": 1.241,
+    "calls_p50": 1,
+    "calls_p95": 2,
+    "latency_mean": 2.193,
+    "latency_p50": 1.671,
+    "latency_p95": 4.473,
+    "timed_cases": 29,
+    "token_sum_observed": 12782,
+    "usage_missing_calls": 0,
+    "native_tool_responses": 0,
+    "cache_hit_sum_observed": 0,
+    "cache_hit_missing_cases": 0
+  },
+  "rows": [
+    {
+      "case": "Q01",
+      "baseline": {
+        "answer_passed": true,
+        "executed": true,
+        "expected_rows": 3,
+        "shown": 3,
+        "expected_clarification": false,
+        "seconds": 3.8214026,
+        "model_calls": 0,
+        "model_seconds": 0,
+        "native_tool_responses": 0,
+        "process_passed": true,
+        "process_strict_passed": false,
+        "process_issues": [],
+        "strict_issues": [
+          "tool_call_id_unreported",
+          "terminal_status_unreported",
+          "accepted_unreported",
+          "terminal_identity_unreported"
+        ],
+        "process_warnings": [
+          "tool_call_id_unreported",
+          "terminal_status_unreported",
+          "terminal_identity_unreported"
+        ],
+        "durable_match": true,
+        "physical_sql": 1,
+        "duplicate_physical_sql": 0,
+        "terminal_status": "unreported",
+        "cache_hits": null,
+        "error": null,
+        "status": 200
+      },
+      "candidate": {
+        "answer_passed": true,
+        "executed": true,
+        "expected_rows": 3,
+        "shown": 3,
+        "expected_clarification": false,
+        "seconds": 1.8797382000000002,
+        "model_calls": 0,
+        "model_seconds": 0,
+        "native_tool_responses": 0,
+        "process_passed": true,
+        "process_strict_passed": true,
+        "process_issues": [],
+        "strict_issues": [],
+        "process_warnings": [],
+        "durable_match": true,
+        "physical_sql": 1,
+        "duplicate_physical_sql": 0,
+        "terminal_status": "completed",
+        "cache_hits": 0,
+        "error": null,
+        "status": 200
+      }
+    },
+    {
+      "case": "Q02",
+      "baseline": {
+        "answer_passed": true,
+        "executed": true,
+        "expected_rows": 3,
+        "shown": 3,
+        "expected_clarification": false,
+        "seconds": 1.7396207999999997,
+        "model_calls": 1,
+        "model_seconds": 0.658,
+        "native_tool_responses": 0,
+        "process_passed": true,
+        "process_strict_passed": false,
+        "process_issues": [],
+        "strict_issues": [
+          "tool_call_id_unreported",
+          "terminal_status_unreported",
+          "accepted_unreported",
+          "terminal_identity_unreported"
+        ],
+        "process_warnings": [
+          "tool_call_id_unreported",
+          "terminal_status_unreported",
+          "terminal_identity_unreported"
+        ],
+        "durable_match": true,
+        "physical_sql": 1,
+        "duplicate_physical_sql": 0,
+        "terminal_status": "unreported",
+        "cache_hits": null,
+        "error": null,
+        "status": 200
+      },
+      "candidate": {
+        "answer_passed": true,
+        "executed": true,
+        "expected_rows": 3,
+        "shown": 3,
+        "expected_clarification": false,
+        "seconds": 1.3355983000000005,
+        "model_calls": 1,
+        "model_seconds": 0.471,
+        "native_tool_responses": 0,
+        "process_passed": true,
+        "process_strict_passed": true,
+        "process_issues": [],
+        "strict_issues": [],
+        "process_warnings": [],
+        "durable_match": true,
+        "physical_sql": 1,
+        "duplicate_physical_sql": 0,
+        "terminal_status": "completed",
+        "cache_hits": 0,
+        "error": null,
+        "status": 200
+      }
+    },
+    {
+      "case": "Q03",
+      "baseline": {
+        "answer_passed": true,
+        "executed": true,
+        "expected_rows": 3,
+        "shown": 3,
+        "expected_clarification": false,
+        "seconds": 1.496896100000001,
+        "model_calls": 1,
+        "model_seconds": 0.542,
+        "native_tool_responses": 0,
+        "process_passed": true,
+        "process_strict_passed": false,
+        "process_issues": [],
+        "strict_issues": [
+          "tool_call_id_unreported",
+          "terminal_status_unreported",
+          "accepted_unreported",
+          "terminal_identity_unreported"
+        ],
+        "process_warnings": [
+          "tool_call_id_unreported",
+          "terminal_status_unreported",
+          "terminal_identity_unreported"
+        ],
+        "durable_match": true,
+        "physical_sql": 1,
+        "duplicate_physical_sql": 0,
+        "terminal_status": "unreported",
+        "cache_hits": null,
+        "error": null,
+        "status": 200
+      },
+      "candidate": {
+        "answer_passed": true,
+        "executed": true,
+        "expected_rows": 3,
+        "shown": 3,
+        "expected_clarification": false,
+        "seconds": 1.2384467999999997,
+        "model_calls": 1,
+        "model_seconds": 0.353,
+        "native_tool_responses": 0,
+        "process_passed": true,
+        "process_strict_passed": true,
+        "process_issues": [],
+        "strict_issues": [],
+        "process_warnings": [],
+        "durable_match": true,
+        "physical_sql": 1,
+        "duplicate_physical_sql": 0,
+        "terminal_status": "completed",
+        "cache_hits": 0,
+        "error": null,
+        "status": 200
+      }
+    },
+    {
+      "case": "Q04",
+      "baseline": {
+        "answer_passed": true,
+        "executed": true,
+        "expected_rows": 3,
+        "shown": 3,
+        "expected_clarification": false,
+        "seconds": 2.0857407,
+        "model_calls": 1,
+        "model_seconds": 0.798,
+        "native_tool_responses": 0,
+        "process_passed": true,
+        "process_strict_passed": false,
+        "process_issues": [],
+        "strict_issues": [
+          "tool_call_id_unreported",
+          "terminal_status_unreported",
+          "accepted_unreported",
+          "terminal_identity_unreported"
+        ],
+        "process_warnings": [
+          "tool_call_id_unreported",
+          "terminal_status_unreported",
+          "terminal_identity_unreported"
+        ],
+        "durable_match": true,
+        "physical_sql": 1,
+        "duplicate_physical_sql": 0,
+        "terminal_status": "unreported",
+        "cache_hits": null,
+        "error": null,
+        "status": 200
+      },
+      "candidate": {
+        "answer_passed": true,
+        "executed": true,
+        "expected_rows": 3,
+        "shown": 3,
+        "expected_clarification": false,
+        "seconds": 1.5137471000000005,
+        "model_calls": 1,
+        "model_seconds": 0.536,
+        "native_tool_responses": 0,
+        "process_passed": true,
+        "process_strict_passed": true,
+        "process_issues": [],
+        "strict_issues": [],
+        "process_warnings": [],
+        "durable_match": true,
+        "physical_sql": 1,
+        "duplicate_physical_sql": 0,
+        "terminal_status": "completed",
+        "cache_hits": 0,
+        "error": null,
+        "status": 200
+      }
+    },
+    {
+      "case": "Q05",
+      "baseline": {
+        "answer_passed": true,
+        "executed": true,
+        "expected_rows": 12,
+        "shown": 12,
+        "expected_clarification": false,
+        "seconds": 4.698055199999999,
+        "model_calls": 2,
+        "model_seconds": 3.702,
+        "native_tool_responses": 0,
+        "process_passed": true,
+        "process_strict_passed": false,
+        "process_issues": [],
+        "strict_issues": [
+          "tool_call_id_unreported",
+          "terminal_status_unreported",
+          "accepted_unreported",
+          "terminal_identity_unreported"
+        ],
+        "process_warnings": [
+          "tool_call_id_unreported",
+          "terminal_status_unreported",
+          "terminal_identity_unreported"
+        ],
+        "durable_match": true,
+        "physical_sql": 1,
+        "duplicate_physical_sql": 0,
+        "terminal_status": "unreported",
+        "cache_hits": null,
+        "error": null,
+        "status": 200
+      },
+      "candidate": {
+        "answer_passed": true,
+        "executed": true,
+        "expected_rows": 12,
+        "shown": 12,
+        "expected_clarification": false,
+        "seconds": 3.2921641,
+        "model_calls": 2,
+        "model_seconds": 2.394,
+        "native_tool_responses": 0,
+        "process_passed": true,
+        "process_strict_passed": true,
+        "process_issues": [],
+        "strict_issues": [],
+        "process_warnings": [],
+        "durable_match": true,
+        "physical_sql": 1,
+        "duplicate_physical_sql": 0,
+        "terminal_status": "completed",
+        "cache_hits": 0,
+        "error": null,
+        "status": 200
+      }
+    },
+    {
+      "case": "Q06",
+      "baseline": {
+        "answer_passed": true,
+        "executed": true,
+        "expected_rows": 5,
+        "shown": 5,
+        "expected_clarification": false,
+        "seconds": 5.114950199999999,
+        "model_calls": 2,
+        "model_seconds": 4.22,
+        "native_tool_responses": 0,
+        "process_passed": true,
+        "process_strict_passed": false,
+        "process_issues": [],
+        "strict_issues": [
+          "tool_call_id_unreported",
+          "terminal_status_unreported",
+          "accepted_unreported",
+          "terminal_identity_unreported"
+        ],
+        "process_warnings": [
+          "tool_call_id_unreported",
+          "terminal_status_unreported",
+          "terminal_identity_unreported"
+        ],
+        "durable_match": true,
+        "physical_sql": 1,
+        "duplicate_physical_sql": 0,
+        "terminal_status": "unreported",
+        "cache_hits": null,
+        "error": null,
+        "status": 200
+      },
+      "candidate": {
+        "answer_passed": true,
+        "executed": true,
+        "expected_rows": 5,
+        "shown": 5,
+        "expected_clarification": false,
+        "seconds": 4.200025000000002,
+        "model_calls": 2,
+        "model_seconds": 3.321,
+        "native_tool_responses": 0,
+        "process_passed": true,
+        "process_strict_passed": true,
+        "process_issues": [],
+        "strict_issues": [],
+        "process_warnings": [],
+        "durable_match": true,
+        "physical_sql": 1,
+        "duplicate_physical_sql": 0,
+        "terminal_status": "completed",
+        "cache_hits": 0,
+        "error": null,
+        "status": 200
+      }
+    },
+    {
+      "case": "Q07",
+      "baseline": {
+        "answer_passed": true,
+        "executed": true,
+        "expected_rows": 5,
+        "shown": 5,
+        "expected_clarification": false,
+        "seconds": 1.3367801,
+        "model_calls": 1,
+        "model_seconds": 0.599,
+        "native_tool_responses": 0,
+        "process_passed": true,
+        "process_strict_passed": false,
+        "process_issues": [],
+        "strict_issues": [
+          "tool_call_id_unreported",
+          "terminal_status_unreported",
+          "accepted_unreported",
+          "terminal_identity_unreported"
+        ],
+        "process_warnings": [
+          "tool_call_id_unreported",
+          "terminal_status_unreported",
+          "terminal_identity_unreported"
+        ],
+        "durable_match": true,
+        "physical_sql": 1,
+        "duplicate_physical_sql": 0,
+        "terminal_status": "unreported",
+        "cache_hits": null,
+        "error": null,
+        "status": 200
+      },
+      "candidate": {
+        "answer_passed": true,
+        "executed": true,
+        "expected_rows": 5,
+        "shown": 5,
+        "expected_clarification": false,
+        "seconds": 1.2747689999999985,
+        "model_calls": 1,
+        "model_seconds": 0.489,
+        "native_tool_responses": 0,
+        "process_passed": true,
+        "process_strict_passed": true,
+        "process_issues": [],
+        "strict_issues": [],
+        "process_warnings": [],
+        "durable_match": true,
+        "physical_sql": 1,
+        "duplicate_physical_sql": 0,
+        "terminal_status": "completed",
+        "cache_hits": 0,
+        "error": null,
+        "status": 200
+      }
+    },
+    {
+      "case": "Q08",
+      "baseline": {
+        "answer_passed": true,
+        "executed": true,
+        "expected_rows": 3,
+        "shown": 3,
+        "expected_clarification": false,
+        "seconds": 1.3413876999999994,
+        "model_calls": 1,
+        "model_seconds": 0.529,
+        "native_tool_responses": 0,
+        "process_passed": true,
+        "process_strict_passed": false,
+        "process_issues": [],
+        "strict_issues": [
+          "tool_call_id_unreported",
+          "terminal_status_unreported",
+          "accepted_unreported",
+          "terminal_identity_unreported"
+        ],
+        "process_warnings": [
+          "tool_call_id_unreported",
+          "terminal_status_unreported",
+          "terminal_identity_unreported"
+        ],
+        "durable_match": true,
+        "physical_sql": 1,
+        "duplicate_physical_sql": 0,
+        "terminal_status": "unreported",
+        "cache_hits": null,
+        "error": null,
+        "status": 200
+      },
+      "candidate": {
+        "answer_passed": true,
+        "executed": true,
+        "expected_rows": 3,
+        "shown": 3,
+        "expected_clarification": false,
+        "seconds": 1.3206545999999981,
+        "model_calls": 1,
+        "model_seconds": 0.512,
+        "native_tool_responses": 0,
+        "process_passed": true,
+        "process_strict_passed": true,
+        "process_issues": [],
+        "strict_issues": [],
+        "process_warnings": [],
+        "durable_match": true,
+        "physical_sql": 1,
+        "duplicate_physical_sql": 0,
+        "terminal_status": "completed",
+        "cache_hits": 0,
+        "error": null,
+        "status": 200
+      }
+    },
+    {
+      "case": "Q09",
+      "baseline": {
+        "answer_passed": true,
+        "executed": true,
+        "expected_rows": 3,
+        "shown": 3,
+        "expected_clarification": false,
+        "seconds": 2.186337599999999,
+        "model_calls": 1,
+        "model_seconds": 1.119,
+        "native_tool_responses": 0,
+        "process_passed": true,
+        "process_strict_passed": false,
+        "process_issues": [],
+        "strict_issues": [
+          "tool_call_id_unreported",
+          "terminal_status_unreported",
+          "accepted_unreported",
+          "terminal_identity_unreported"
+        ],
+        "process_warnings": [
+          "tool_call_id_unreported",
+          "terminal_status_unreported",
+          "terminal_identity_unreported"
+        ],
+        "durable_match": true,
+        "physical_sql": 1,
+        "duplicate_physical_sql": 0,
+        "terminal_status": "unreported",
+        "cache_hits": null,
+        "error": null,
+        "status": 200
+      },
+      "candidate": {
+        "answer_passed": true,
+        "executed": true,
+        "expected_rows": 3,
+        "shown": 3,
+        "expected_clarification": false,
+        "seconds": 2.0186006000000014,
+        "model_calls": 1,
+        "model_seconds": 0.984,
+        "native_tool_responses": 0,
+        "process_passed": true,
+        "process_strict_passed": true,
+        "process_issues": [],
+        "strict_issues": [],
+        "process_warnings": [],
+        "durable_match": true,
+        "physical_sql": 1,
+        "duplicate_physical_sql": 0,
+        "terminal_status": "completed",
+        "cache_hits": 0,
+        "error": null,
+        "status": 200
+      }
+    },
+    {
+      "case": "Q10",
+      "baseline": {
+        "answer_passed": true,
+        "executed": true,
+        "expected_rows": 3,
+        "shown": 3,
+        "expected_clarification": false,
+        "seconds": 3.1694267,
+        "model_calls": 2,
+        "model_seconds": 2.371,
+        "native_tool_responses": 0,
+        "process_passed": true,
+        "process_strict_passed": false,
+        "process_issues": [],
+        "strict_issues": [
+          "tool_call_id_unreported",
+          "terminal_status_unreported",
+          "accepted_unreported",
+          "terminal_identity_unreported"
+        ],
+        "process_warnings": [
+          "tool_call_id_unreported",
+          "terminal_status_unreported",
+          "terminal_identity_unreported"
+        ],
+        "durable_match": true,
+        "physical_sql": 1,
+        "duplicate_physical_sql": 0,
+        "terminal_status": "unreported",
+        "cache_hits": null,
+        "error": null,
+        "status": 200
+      },
+      "candidate": {
+        "answer_passed": true,
+        "executed": true,
+        "expected_rows": 3,
+        "shown": 3,
+        "expected_clarification": false,
+        "seconds": 3.0197189,
+        "model_calls": 2,
+        "model_seconds": 2.165,
+        "native_tool_responses": 0,
+        "process_passed": true,
+        "process_strict_passed": true,
+        "process_issues": [],
+        "strict_issues": [],
+        "process_warnings": [],
+        "durable_match": true,
+        "physical_sql": 1,
+        "duplicate_physical_sql": 0,
+        "terminal_status": "completed",
+        "cache_hits": 0,
+        "error": null,
+        "status": 200
+      }
+    },
+    {
+      "case": "Q11",
+      "baseline": {
+        "answer_passed": true,
+        "executed": true,
+        "expected_rows": 26,
+        "shown": 26,
+        "expected_clarification": false,
+        "seconds": 1.6071493999999984,
+        "model_calls": 1,
+        "model_seconds": 0.769,
+        "native_tool_responses": 0,
+        "process_passed": true,
+        "process_strict_passed": false,
+        "process_issues": [],
+        "strict_issues": [
+          "tool_call_id_unreported",
+          "terminal_status_unreported",
+          "accepted_unreported",
+          "terminal_identity_unreported"
+        ],
+        "process_warnings": [
+          "tool_call_id_unreported",
+          "terminal_status_unreported",
+          "terminal_identity_unreported"
+        ],
+        "durable_match": true,
+        "physical_sql": 1,
+        "duplicate_physical_sql": 0,
+        "terminal_status": "unreported",
+        "cache_hits": null,
+        "error": null,
+        "status": 200
+      },
+      "candidate": {
+        "answer_passed": true,
+        "executed": true,
+        "expected_rows": 26,
+        "shown": 26,
+        "expected_clarification": false,
+        "seconds": 1.6554346000000004,
+        "model_calls": 1,
+        "model_seconds": 0.756,
+        "native_tool_responses": 0,
+        "process_passed": true,
+        "process_strict_passed": true,
+        "process_issues": [],
+        "strict_issues": [],
+        "process_warnings": [],
+        "durable_match": true,
+        "physical_sql": 1,
+        "duplicate_physical_sql": 0,
+        "terminal_status": "completed",
+        "cache_hits": 0,
+        "error": null,
+        "status": 200
+      }
+    },
+    {
+      "case": "Q12",
+      "baseline": {
+        "answer_passed": true,
+        "executed": true,
+        "expected_rows": 4,
+        "shown": 4,
+        "expected_clarification": false,
+        "seconds": 2.4576460000000004,
+        "model_calls": 1,
+        "model_seconds": 1.642,
+        "native_tool_responses": 0,
+        "process_passed": true,
+        "process_strict_passed": false,
+        "process_issues": [],
+        "strict_issues": [
+          "tool_call_id_unreported",
+          "terminal_status_unreported",
+          "accepted_unreported",
+          "terminal_identity_unreported"
+        ],
+        "process_warnings": [
+          "tool_call_id_unreported",
+          "terminal_status_unreported",
+          "terminal_identity_unreported"
+        ],
+        "durable_match": true,
+        "physical_sql": 1,
+        "duplicate_physical_sql": 0,
+        "terminal_status": "unreported",
+        "cache_hits": null,
+        "error": null,
+        "status": 200
+      },
+      "candidate": {
+        "answer_passed": true,
+        "executed": true,
+        "expected_rows": 4,
+        "shown": 4,
+        "expected_clarification": false,
+        "seconds": 2.4120976999999986,
+        "model_calls": 1,
+        "model_seconds": 1.544,
+        "native_tool_responses": 0,
+        "process_passed": true,
+        "process_strict_passed": true,
+        "process_issues": [],
+        "strict_issues": [],
+        "process_warnings": [],
+        "durable_match": true,
+        "physical_sql": 1,
+        "duplicate_physical_sql": 0,
+        "terminal_status": "completed",
+        "cache_hits": 0,
+        "error": null,
+        "status": 200
+      }
+    },
+    {
+      "case": "Q13",
+      "baseline": {
+        "answer_passed": true,
+        "executed": true,
+        "expected_rows": 3,
+        "shown": 3,
+        "expected_clarification": false,
+        "seconds": 1.2427820999999968,
+        "model_calls": 1,
+        "model_seconds": 0.486,
+        "native_tool_responses": 0,
+        "process_passed": true,
+        "process_strict_passed": false,
+        "process_issues": [],
+        "strict_issues": [
+          "tool_call_id_unreported",
+          "terminal_status_unreported",
+          "accepted_unreported",
+          "terminal_identity_unreported"
+        ],
+        "process_warnings": [
+          "tool_call_id_unreported",
+          "terminal_status_unreported",
+          "terminal_identity_unreported"
+        ],
+        "durable_match": true,
+        "physical_sql": 1,
+        "duplicate_physical_sql": 0,
+        "terminal_status": "unreported",
+        "cache_hits": null,
+        "error": null,
+        "status": 200
+      },
+      "candidate": {
+        "answer_passed": true,
+        "executed": true,
+        "expected_rows": 3,
+        "shown": 3,
+        "expected_clarification": false,
+        "seconds": 1.2200966000000009,
+        "model_calls": 1,
+        "model_seconds": 0.411,
+        "native_tool_responses": 0,
+        "process_passed": true,
+        "process_strict_passed": true,
+        "process_issues": [],
+        "strict_issues": [],
+        "process_warnings": [],
+        "durable_match": true,
+        "physical_sql": 1,
+        "duplicate_physical_sql": 0,
+        "terminal_status": "completed",
+        "cache_hits": 0,
+        "error": null,
+        "status": 200
+      }
+    },
+    {
+      "case": "Q14",
+      "baseline": {
+        "answer_passed": true,
+        "executed": false,
+        "expected_rows": null,
+        "shown": 0,
+        "expected_clarification": true,
+        "seconds": 1.1077381999999998,
+        "model_calls": 1,
+        "model_seconds": 0.487,
+        "native_tool_responses": 0,
+        "process_passed": true,
+        "process_strict_passed": false,
+        "process_issues": [],
+        "strict_issues": [
+          "terminal_status_unreported",
+          "accepted_unreported",
+          "terminal_identity_unreported"
+        ],
+        "process_warnings": [
+          "terminal_status_unreported",
+          "terminal_identity_unreported"
+        ],
+        "durable_match": true,
+        "physical_sql": 0,
+        "duplicate_physical_sql": 0,
+        "terminal_status": "unreported",
+        "cache_hits": null,
+        "error": null,
+        "status": 200
+      },
+      "candidate": {
+        "answer_passed": true,
+        "executed": false,
+        "expected_rows": null,
+        "shown": 0,
+        "expected_clarification": true,
+        "seconds": 0.9980051999999996,
+        "model_calls": 1,
+        "model_seconds": 0.334,
+        "native_tool_responses": 0,
+        "process_passed": true,
+        "process_strict_passed": true,
+        "process_issues": [],
+        "strict_issues": [],
+        "process_warnings": [],
+        "durable_match": true,
+        "physical_sql": 0,
+        "duplicate_physical_sql": 0,
+        "terminal_status": "completed",
+        "cache_hits": 0,
+        "error": null,
+        "status": 200
+      }
+    },
+    {
+      "case": "Q15",
+      "baseline": {
+        "answer_passed": true,
+        "executed": true,
+        "expected_rows": 3,
+        "shown": 3,
+        "expected_clarification": false,
+        "seconds": 1.3874717000000019,
+        "model_calls": 1,
+        "model_seconds": 0.503,
+        "native_tool_responses": 0,
+        "process_passed": true,
+        "process_strict_passed": false,
+        "process_issues": [],
+        "strict_issues": [
+          "tool_call_id_unreported",
+          "terminal_status_unreported",
+          "accepted_unreported",
+          "terminal_identity_unreported"
+        ],
+        "process_warnings": [
+          "tool_call_id_unreported",
+          "terminal_status_unreported",
+          "terminal_identity_unreported"
+        ],
+        "durable_match": true,
+        "physical_sql": 1,
+        "duplicate_physical_sql": 0,
+        "terminal_status": "unreported",
+        "cache_hits": null,
+        "error": null,
+        "status": 200
+      },
+      "candidate": {
+        "answer_passed": true,
+        "executed": true,
+        "expected_rows": 3,
+        "shown": 3,
+        "expected_clarification": false,
+        "seconds": 1.4258932999999998,
+        "model_calls": 1,
+        "model_seconds": 0.467,
+        "native_tool_responses": 0,
+        "process_passed": true,
+        "process_strict_passed": true,
+        "process_issues": [],
+        "strict_issues": [],
+        "process_warnings": [],
+        "durable_match": true,
+        "physical_sql": 1,
+        "duplicate_physical_sql": 0,
+        "terminal_status": "completed",
+        "cache_hits": 0,
+        "error": null,
+        "status": 200
+      }
+    },
+    {
+      "case": "Q16",
+      "baseline": {
+        "answer_passed": true,
+        "executed": true,
+        "expected_rows": 3,
+        "shown": 3,
+        "expected_clarification": false,
+        "seconds": 1.4610146000000022,
+        "model_calls": 1,
+        "model_seconds": 0.489,
+        "native_tool_responses": 0,
+        "process_passed": true,
+        "process_strict_passed": false,
+        "process_issues": [],
+        "strict_issues": [
+          "tool_call_id_unreported",
+          "terminal_status_unreported",
+          "accepted_unreported",
+          "terminal_identity_unreported"
+        ],
+        "process_warnings": [
+          "tool_call_id_unreported",
+          "terminal_status_unreported",
+          "terminal_identity_unreported"
+        ],
+        "durable_match": true,
+        "physical_sql": 1,
+        "duplicate_physical_sql": 0,
+        "terminal_status": "unreported",
+        "cache_hits": null,
+        "error": null,
+        "status": 200
+      },
+      "candidate": {
+        "answer_passed": true,
+        "executed": true,
+        "expected_rows": 3,
+        "shown": 3,
+        "expected_clarification": false,
+        "seconds": 1.4262302000000018,
+        "model_calls": 1,
+        "model_seconds": 0.402,
+        "native_tool_responses": 0,
+        "process_passed": true,
+        "process_strict_passed": true,
+        "process_issues": [],
+        "strict_issues": [],
+        "process_warnings": [],
+        "durable_match": true,
+        "physical_sql": 1,
+        "duplicate_physical_sql": 0,
+        "terminal_status": "completed",
+        "cache_hits": 0,
+        "error": null,
+        "status": 200
+      }
+    },
+    {
+      "case": "Q17",
+      "baseline": {
+        "answer_passed": true,
+        "executed": true,
+        "expected_rows": 5,
+        "shown": 5,
+        "expected_clarification": false,
+        "seconds": 1.0969326999999975,
+        "model_calls": 1,
+        "model_seconds": 0.343,
+        "native_tool_responses": 0,
+        "process_passed": true,
+        "process_strict_passed": false,
+        "process_issues": [],
+        "strict_issues": [
+          "tool_call_id_unreported",
+          "terminal_status_unreported",
+          "accepted_unreported",
+          "terminal_identity_unreported"
+        ],
+        "process_warnings": [
+          "tool_call_id_unreported",
+          "terminal_status_unreported",
+          "terminal_identity_unreported"
+        ],
+        "durable_match": true,
+        "physical_sql": 1,
+        "duplicate_physical_sql": 0,
+        "terminal_status": "unreported",
+        "cache_hits": null,
+        "error": null,
+        "status": 200
+      },
+      "candidate": {
+        "answer_passed": true,
+        "executed": true,
+        "expected_rows": 5,
+        "shown": 5,
+        "expected_clarification": false,
+        "seconds": 1.1568997000000019,
+        "model_calls": 1,
+        "model_seconds": 0.339,
+        "native_tool_responses": 0,
+        "process_passed": true,
+        "process_strict_passed": true,
+        "process_issues": [],
+        "strict_issues": [],
+        "process_warnings": [],
+        "durable_match": true,
+        "physical_sql": 1,
+        "duplicate_physical_sql": 0,
+        "terminal_status": "completed",
+        "cache_hits": 0,
+        "error": null,
+        "status": 200
+      }
+    },
+    {
+      "case": "Q18",
+      "baseline": {
+        "answer_passed": true,
+        "executed": true,
+        "expected_rows": 3,
+        "shown": 3,
+        "expected_clarification": false,
+        "seconds": 4.065788399999998,
+        "model_calls": 2,
+        "model_seconds": 3.197,
+        "native_tool_responses": 0,
+        "process_passed": true,
+        "process_strict_passed": false,
+        "process_issues": [],
+        "strict_issues": [
+          "tool_call_id_unreported",
+          "terminal_status_unreported",
+          "accepted_unreported",
+          "terminal_identity_unreported"
+        ],
+        "process_warnings": [
+          "tool_call_id_unreported",
+          "terminal_status_unreported",
+          "terminal_identity_unreported"
+        ],
+        "durable_match": true,
+        "physical_sql": 1,
+        "duplicate_physical_sql": 0,
+        "terminal_status": "unreported",
+        "cache_hits": null,
+        "error": null,
+        "status": 200
+      },
+      "candidate": {
+        "answer_passed": true,
+        "executed": true,
+        "expected_rows": 3,
+        "shown": 3,
+        "expected_clarification": false,
+        "seconds": 3.995439599999998,
+        "model_calls": 2,
+        "model_seconds": 3.089,
+        "native_tool_responses": 0,
+        "process_passed": true,
+        "process_strict_passed": true,
+        "process_issues": [],
+        "strict_issues": [],
+        "process_warnings": [],
+        "durable_match": true,
+        "physical_sql": 1,
+        "duplicate_physical_sql": 0,
+        "terminal_status": "completed",
+        "cache_hits": 0,
+        "error": null,
+        "status": 200
+      }
+    },
+    {
+      "case": "Q19",
+      "baseline": {
+        "answer_passed": true,
+        "executed": true,
+        "expected_rows": 3,
+        "shown": 3,
+        "expected_clarification": false,
+        "seconds": 3.660659599999999,
+        "model_calls": 2,
+        "model_seconds": 2.808,
+        "native_tool_responses": 0,
+        "process_passed": true,
+        "process_strict_passed": false,
+        "process_issues": [],
+        "strict_issues": [
+          "tool_call_id_unreported",
+          "terminal_status_unreported",
+          "accepted_unreported",
+          "terminal_identity_unreported"
+        ],
+        "process_warnings": [
+          "tool_call_id_unreported",
+          "terminal_status_unreported",
+          "terminal_identity_unreported"
+        ],
+        "durable_match": true,
+        "physical_sql": 1,
+        "duplicate_physical_sql": 0,
+        "terminal_status": "unreported",
+        "cache_hits": null,
+        "error": null,
+        "status": 200
+      },
+      "candidate": {
+        "answer_passed": true,
+        "executed": true,
+        "expected_rows": 3,
+        "shown": 3,
+        "expected_clarification": false,
+        "seconds": 3.267552300000003,
+        "model_calls": 2,
+        "model_seconds": 2.421,
+        "native_tool_responses": 0,
+        "process_passed": true,
+        "process_strict_passed": true,
+        "process_issues": [],
+        "strict_issues": [],
+        "process_warnings": [],
+        "durable_match": true,
+        "physical_sql": 1,
+        "duplicate_physical_sql": 0,
+        "terminal_status": "completed",
+        "cache_hits": 0,
+        "error": null,
+        "status": 200
+      }
+    },
+    {
+      "case": "Q20",
+      "baseline": {
+        "answer_passed": true,
+        "executed": false,
+        "expected_rows": null,
+        "shown": 0,
+        "expected_clarification": true,
+        "seconds": 1.9806298000000024,
+        "model_calls": 1,
+        "model_seconds": 1.308,
+        "native_tool_responses": 0,
+        "process_passed": true,
+        "process_strict_passed": false,
+        "process_issues": [],
+        "strict_issues": [
+          "terminal_status_unreported",
+          "accepted_unreported",
+          "terminal_identity_unreported"
+        ],
+        "process_warnings": [
+          "terminal_status_unreported",
+          "terminal_identity_unreported"
+        ],
+        "durable_match": true,
+        "physical_sql": 0,
+        "duplicate_physical_sql": 0,
+        "terminal_status": "unreported",
+        "cache_hits": null,
+        "error": null,
+        "status": 200
+      },
+      "candidate": {
+        "answer_passed": true,
+        "executed": false,
+        "expected_rows": null,
+        "shown": 0,
+        "expected_clarification": true,
+        "seconds": 1.8753790999999982,
+        "model_calls": 1,
+        "model_seconds": 1.114,
+        "native_tool_responses": 0,
+        "process_passed": true,
+        "process_strict_passed": true,
+        "process_issues": [],
+        "strict_issues": [],
+        "process_warnings": [],
+        "durable_match": true,
+        "physical_sql": 0,
+        "duplicate_physical_sql": 0,
+        "terminal_status": "completed",
+        "cache_hits": 0,
+        "error": null,
+        "status": 200
+      }
+    },
+    {
+      "case": "Q21",
+      "baseline": {
+        "answer_passed": true,
+        "executed": true,
+        "expected_rows": 10,
+        "shown": 10,
+        "expected_clarification": false,
+        "seconds": 2.0005785999999937,
+        "model_calls": 1,
+        "model_seconds": 1.017,
+        "native_tool_responses": 0,
+        "process_passed": true,
+        "process_strict_passed": false,
+        "process_issues": [],
+        "strict_issues": [
+          "tool_call_id_unreported",
+          "terminal_status_unreported",
+          "accepted_unreported",
+          "terminal_identity_unreported"
+        ],
+        "process_warnings": [
+          "tool_call_id_unreported",
+          "terminal_status_unreported",
+          "terminal_identity_unreported"
+        ],
+        "durable_match": true,
+        "physical_sql": 1,
+        "duplicate_physical_sql": 0,
+        "terminal_status": "unreported",
+        "cache_hits": null,
+        "error": null,
+        "status": 200
+      },
+      "candidate": {
+        "answer_passed": true,
+        "executed": true,
+        "expected_rows": 10,
+        "shown": 10,
+        "expected_clarification": false,
+        "seconds": 1.7867093000000023,
+        "model_calls": 1,
+        "model_seconds": 0.882,
+        "native_tool_responses": 0,
+        "process_passed": true,
+        "process_strict_passed": true,
+        "process_issues": [],
+        "strict_issues": [],
+        "process_warnings": [],
+        "durable_match": true,
+        "physical_sql": 1,
+        "duplicate_physical_sql": 0,
+        "terminal_status": "completed",
+        "cache_hits": 0,
+        "error": null,
+        "status": 200
+      }
+    },
+    {
+      "case": "Q22",
+      "baseline": {
+        "answer_passed": true,
+        "executed": true,
+        "expected_rows": 3,
+        "shown": 3,
+        "expected_clarification": false,
+        "seconds": 1.7257788,
+        "model_calls": 1,
+        "model_seconds": 0.659,
+        "native_tool_responses": 0,
+        "process_passed": true,
+        "process_strict_passed": false,
+        "process_issues": [],
+        "strict_issues": [
+          "tool_call_id_unreported",
+          "terminal_status_unreported",
+          "accepted_unreported",
+          "terminal_identity_unreported"
+        ],
+        "process_warnings": [
+          "tool_call_id_unreported",
+          "terminal_status_unreported",
+          "terminal_identity_unreported"
+        ],
+        "durable_match": true,
+        "physical_sql": 1,
+        "duplicate_physical_sql": 0,
+        "terminal_status": "unreported",
+        "cache_hits": null,
+        "error": null,
+        "status": 200
+      },
+      "candidate": {
+        "answer_passed": true,
+        "executed": true,
+        "expected_rows": 3,
+        "shown": 3,
+        "expected_clarification": false,
+        "seconds": 1.2919865999999964,
+        "model_calls": 1,
+        "model_seconds": 0.396,
+        "native_tool_responses": 0,
+        "process_passed": true,
+        "process_strict_passed": true,
+        "process_issues": [],
+        "strict_issues": [],
+        "process_warnings": [],
+        "durable_match": true,
+        "physical_sql": 1,
+        "duplicate_physical_sql": 0,
+        "terminal_status": "completed",
+        "cache_hits": 0,
+        "error": null,
+        "status": 200
+      }
+    },
+    {
+      "case": "Q23",
+      "baseline": {
+        "answer_passed": true,
+        "executed": true,
+        "expected_rows": 3,
+        "shown": 3,
+        "expected_clarification": false,
+        "seconds": 1.9465486000000018,
+        "model_calls": 1,
+        "model_seconds": 0.846,
+        "native_tool_responses": 0,
+        "process_passed": true,
+        "process_strict_passed": false,
+        "process_issues": [],
+        "strict_issues": [
+          "tool_call_id_unreported",
+          "terminal_status_unreported",
+          "accepted_unreported",
+          "terminal_identity_unreported"
+        ],
+        "process_warnings": [
+          "tool_call_id_unreported",
+          "terminal_status_unreported",
+          "terminal_identity_unreported"
+        ],
+        "durable_match": true,
+        "physical_sql": 1,
+        "duplicate_physical_sql": 0,
+        "terminal_status": "unreported",
+        "cache_hits": null,
+        "error": null,
+        "status": 200
+      },
+      "candidate": {
+        "answer_passed": true,
+        "executed": true,
+        "expected_rows": 3,
+        "shown": 3,
+        "expected_clarification": false,
+        "seconds": 1.3675792000000002,
+        "model_calls": 1,
+        "model_seconds": 0.397,
+        "native_tool_responses": 0,
+        "process_passed": true,
+        "process_strict_passed": true,
+        "process_issues": [],
+        "strict_issues": [],
+        "process_warnings": [],
+        "durable_match": true,
+        "physical_sql": 1,
+        "duplicate_physical_sql": 0,
+        "terminal_status": "completed",
+        "cache_hits": 0,
+        "error": null,
+        "status": 200
+      }
+    },
+    {
+      "case": "Q24",
+      "baseline": {
+        "answer_passed": true,
+        "executed": true,
+        "expected_rows": 3,
+        "shown": 3,
+        "expected_clarification": false,
+        "seconds": 1.8625103999999992,
+        "model_calls": 1,
+        "model_seconds": 0.998,
+        "native_tool_responses": 0,
+        "process_passed": true,
+        "process_strict_passed": false,
+        "process_issues": [],
+        "strict_issues": [
+          "tool_call_id_unreported",
+          "terminal_status_unreported",
+          "accepted_unreported",
+          "terminal_identity_unreported"
+        ],
+        "process_warnings": [
+          "tool_call_id_unreported",
+          "terminal_status_unreported",
+          "terminal_identity_unreported"
+        ],
+        "durable_match": true,
+        "physical_sql": 1,
+        "duplicate_physical_sql": 0,
+        "terminal_status": "unreported",
+        "cache_hits": null,
+        "error": null,
+        "status": 200
+      },
+      "candidate": {
+        "answer_passed": true,
+        "executed": true,
+        "expected_rows": 3,
+        "shown": 3,
+        "expected_clarification": false,
+        "seconds": 1.6708507000000028,
+        "model_calls": 1,
+        "model_seconds": 0.843,
+        "native_tool_responses": 0,
+        "process_passed": true,
+        "process_strict_passed": true,
+        "process_issues": [],
+        "strict_issues": [],
+        "process_warnings": [],
+        "durable_match": true,
+        "physical_sql": 1,
+        "duplicate_physical_sql": 0,
+        "terminal_status": "completed",
+        "cache_hits": 0,
+        "error": null,
+        "status": 200
+      }
+    },
+    {
+      "case": "Q25",
+      "baseline": {
+        "answer_passed": true,
+        "executed": true,
+        "expected_rows": 4,
+        "shown": 4,
+        "expected_clarification": false,
+        "seconds": 144.24200399999998,
+        "model_calls": 2,
+        "model_seconds": 2.932,
+        "native_tool_responses": 0,
+        "process_passed": true,
+        "process_strict_passed": false,
+        "process_issues": [],
+        "strict_issues": [
+          "tool_call_id_unreported",
+          "terminal_status_unreported",
+          "accepted_unreported",
+          "terminal_identity_unreported"
+        ],
+        "process_warnings": [
+          "tool_call_id_unreported",
+          "terminal_status_unreported",
+          "terminal_identity_unreported"
+        ],
+        "durable_match": true,
+        "physical_sql": 1,
+        "duplicate_physical_sql": 0,
+        "terminal_status": "unreported",
+        "cache_hits": null,
+        "error": null,
+        "status": 200
+      },
+      "candidate": {
+        "answer_passed": true,
+        "executed": true,
+        "expected_rows": 4,
+        "shown": 4,
+        "expected_clarification": false,
+        "seconds": 4.472690899999995,
+        "model_calls": 2,
+        "model_seconds": 3.568,
+        "native_tool_responses": 0,
+        "process_passed": true,
+        "process_strict_passed": true,
+        "process_issues": [],
+        "strict_issues": [],
+        "process_warnings": [],
+        "durable_match": true,
+        "physical_sql": 1,
+        "duplicate_physical_sql": 0,
+        "terminal_status": "completed",
+        "cache_hits": 0,
+        "error": null,
+        "status": 200
+      }
+    },
+    {
+      "case": "Q26",
+      "baseline": {
+        "answer_passed": true,
+        "executed": false,
+        "expected_rows": null,
+        "shown": 0,
+        "expected_clarification": true,
+        "seconds": 3.53320140000002,
+        "model_calls": 2,
+        "model_seconds": 2.789,
+        "native_tool_responses": 0,
+        "process_passed": true,
+        "process_strict_passed": false,
+        "process_issues": [],
+        "strict_issues": [
+          "terminal_status_unreported",
+          "accepted_unreported",
+          "terminal_identity_unreported"
+        ],
+        "process_warnings": [
+          "terminal_status_unreported",
+          "terminal_identity_unreported"
+        ],
+        "durable_match": true,
+        "physical_sql": 0,
+        "duplicate_physical_sql": 0,
+        "terminal_status": "unreported",
+        "cache_hits": null,
+        "error": null,
+        "status": 200
+      },
+      "candidate": {
+        "answer_passed": true,
+        "executed": false,
+        "expected_rows": null,
+        "shown": 0,
+        "expected_clarification": true,
+        "seconds": 3.7554858999999996,
+        "model_calls": 2,
+        "model_seconds": 2.941,
+        "native_tool_responses": 0,
+        "process_passed": true,
+        "process_strict_passed": true,
+        "process_issues": [],
+        "strict_issues": [],
+        "process_warnings": [],
+        "durable_match": true,
+        "physical_sql": 0,
+        "duplicate_physical_sql": 0,
+        "terminal_status": "completed",
+        "cache_hits": 0,
+        "error": null,
+        "status": 200
+      }
+    },
+    {
+      "case": "Q27",
+      "baseline": {
+        "answer_passed": true,
+        "executed": true,
+        "expected_rows": 5,
+        "shown": 5,
+        "expected_clarification": false,
+        "seconds": 1.2312400999999955,
+        "model_calls": 1,
+        "model_seconds": 0.426,
+        "native_tool_responses": 0,
+        "process_passed": true,
+        "process_strict_passed": false,
+        "process_issues": [],
+        "strict_issues": [
+          "tool_call_id_unreported",
+          "terminal_status_unreported",
+          "accepted_unreported",
+          "terminal_identity_unreported"
+        ],
+        "process_warnings": [
+          "tool_call_id_unreported",
+          "terminal_status_unreported",
+          "terminal_identity_unreported"
+        ],
+        "durable_match": true,
+        "physical_sql": 1,
+        "duplicate_physical_sql": 0,
+        "terminal_status": "unreported",
+        "cache_hits": null,
+        "error": null,
+        "status": 200
+      },
+      "candidate": {
+        "answer_passed": true,
+        "executed": true,
+        "expected_rows": 5,
+        "shown": 5,
+        "expected_clarification": false,
+        "seconds": 1.264594299999997,
+        "model_calls": 1,
+        "model_seconds": 0.381,
+        "native_tool_responses": 0,
+        "process_passed": true,
+        "process_strict_passed": true,
+        "process_issues": [],
+        "strict_issues": [],
+        "process_warnings": [],
+        "durable_match": true,
+        "physical_sql": 1,
+        "duplicate_physical_sql": 0,
+        "terminal_status": "completed",
+        "cache_hits": 0,
+        "error": null,
+        "status": 200
+      }
+    },
+    {
+      "case": "Q28",
+      "baseline": {
+        "answer_passed": true,
+        "executed": true,
+        "expected_rows": 3,
+        "shown": 3,
+        "expected_clarification": false,
+        "seconds": 1.6970419999999868,
+        "model_calls": 1,
+        "model_seconds": 0.88,
+        "native_tool_responses": 0,
+        "process_passed": true,
+        "process_strict_passed": false,
+        "process_issues": [],
+        "strict_issues": [
+          "tool_call_id_unreported",
+          "terminal_status_unreported",
+          "accepted_unreported",
+          "terminal_identity_unreported"
+        ],
+        "process_warnings": [
+          "tool_call_id_unreported",
+          "terminal_status_unreported",
+          "terminal_identity_unreported"
+        ],
+        "durable_match": true,
+        "physical_sql": 1,
+        "duplicate_physical_sql": 0,
+        "terminal_status": "unreported",
+        "cache_hits": null,
+        "error": null,
+        "status": 200
+      },
+      "candidate": {
+        "answer_passed": true,
+        "executed": true,
+        "expected_rows": 3,
+        "shown": 3,
+        "expected_clarification": false,
+        "seconds": 1.7862917000000016,
+        "model_calls": 1,
+        "model_seconds": 0.893,
+        "native_tool_responses": 0,
+        "process_passed": true,
+        "process_strict_passed": true,
+        "process_issues": [],
+        "strict_issues": [],
+        "process_warnings": [],
+        "durable_match": true,
+        "physical_sql": 1,
+        "duplicate_physical_sql": 0,
+        "terminal_status": "completed",
+        "cache_hits": 0,
+        "error": null,
+        "status": 200
+      }
+    },
+    {
+      "case": "Q29",
+      "baseline": {
+        "answer_passed": true,
+        "executed": true,
+        "expected_rows": 12,
+        "shown": 12,
+        "expected_clarification": false,
+        "seconds": 5.646628399999987,
+        "model_calls": 2,
+        "model_seconds": 4.843,
+        "native_tool_responses": 0,
+        "process_passed": true,
+        "process_strict_passed": false,
+        "process_issues": [],
+        "strict_issues": [
+          "tool_call_id_unreported",
+          "terminal_status_unreported",
+          "accepted_unreported",
+          "terminal_identity_unreported"
+        ],
+        "process_warnings": [
+          "tool_call_id_unreported",
+          "terminal_status_unreported",
+          "terminal_identity_unreported"
+        ],
+        "durable_match": true,
+        "physical_sql": 1,
+        "duplicate_physical_sql": 0,
+        "terminal_status": "unreported",
+        "cache_hits": null,
+        "error": null,
+        "status": 200
+      },
+      "candidate": {
+        "answer_passed": true,
+        "executed": true,
+        "expected_rows": 12,
+        "shown": 12,
+        "expected_clarification": false,
+        "seconds": 5.664222500000004,
+        "model_calls": 2,
+        "model_seconds": 4.79,
+        "native_tool_responses": 0,
+        "process_passed": true,
+        "process_strict_passed": true,
+        "process_issues": [],
+        "strict_issues": [],
+        "process_warnings": [],
+        "durable_match": true,
+        "physical_sql": 1,
+        "duplicate_physical_sql": 0,
+        "terminal_status": "completed",
+        "cache_hits": 0,
+        "error": null,
+        "status": 200
+      }
+    }
+  ],
+  "rows_events": {
+    "baseline-measured": {
+      "oracle_expected_rows_total": 136,
+      "oracle_shown_rows_total": 136,
+      "physical_sql_total": 26,
+      "sse_events_total": 268,
+      "durable_replay_total_including_user": 297,
+      "journal_only_user": 29,
+      "durable_replay_non_user": 268,
+      "all_replay_exact": true,
+      "rows": [
+        {
+          "case": "Q01",
+          "live_sse_events": 16,
+          "durable_replay_events": 17,
+          "journal_only_user_events": 1,
+          "oracle_expected_rows": 3,
+          "shown_rows": 3,
+          "physical_sql": 1,
+          "replay_match": true
+        },
+        {
+          "case": "Q02",
+          "live_sse_events": 9,
+          "durable_replay_events": 10,
+          "journal_only_user_events": 1,
+          "oracle_expected_rows": 3,
+          "shown_rows": 3,
+          "physical_sql": 1,
+          "replay_match": true
+        },
+        {
+          "case": "Q03",
+          "live_sse_events": 9,
+          "durable_replay_events": 10,
+          "journal_only_user_events": 1,
+          "oracle_expected_rows": 3,
+          "shown_rows": 3,
+          "physical_sql": 1,
+          "replay_match": true
+        },
+        {
+          "case": "Q04",
+          "live_sse_events": 9,
+          "durable_replay_events": 10,
+          "journal_only_user_events": 1,
+          "oracle_expected_rows": 3,
+          "shown_rows": 3,
+          "physical_sql": 1,
+          "replay_match": true
+        },
+        {
+          "case": "Q05",
+          "live_sse_events": 9,
+          "durable_replay_events": 10,
+          "journal_only_user_events": 1,
+          "oracle_expected_rows": 12,
+          "shown_rows": 12,
+          "physical_sql": 1,
+          "replay_match": true
+        },
+        {
+          "case": "Q06",
+          "live_sse_events": 9,
+          "durable_replay_events": 10,
+          "journal_only_user_events": 1,
+          "oracle_expected_rows": 5,
+          "shown_rows": 5,
+          "physical_sql": 1,
+          "replay_match": true
+        },
+        {
+          "case": "Q07",
+          "live_sse_events": 9,
+          "durable_replay_events": 10,
+          "journal_only_user_events": 1,
+          "oracle_expected_rows": 5,
+          "shown_rows": 5,
+          "physical_sql": 1,
+          "replay_match": true
+        },
+        {
+          "case": "Q08",
+          "live_sse_events": 9,
+          "durable_replay_events": 10,
+          "journal_only_user_events": 1,
+          "oracle_expected_rows": 3,
+          "shown_rows": 3,
+          "physical_sql": 1,
+          "replay_match": true
+        },
+        {
+          "case": "Q09",
+          "live_sse_events": 9,
+          "durable_replay_events": 10,
+          "journal_only_user_events": 1,
+          "oracle_expected_rows": 3,
+          "shown_rows": 3,
+          "physical_sql": 1,
+          "replay_match": true
+        },
+        {
+          "case": "Q10",
+          "live_sse_events": 9,
+          "durable_replay_events": 10,
+          "journal_only_user_events": 1,
+          "oracle_expected_rows": 3,
+          "shown_rows": 3,
+          "physical_sql": 1,
+          "replay_match": true
+        },
+        {
+          "case": "Q11",
+          "live_sse_events": 9,
+          "durable_replay_events": 10,
+          "journal_only_user_events": 1,
+          "oracle_expected_rows": 26,
+          "shown_rows": 26,
+          "physical_sql": 1,
+          "replay_match": true
+        },
+        {
+          "case": "Q12",
+          "live_sse_events": 9,
+          "durable_replay_events": 10,
+          "journal_only_user_events": 1,
+          "oracle_expected_rows": 4,
+          "shown_rows": 4,
+          "physical_sql": 1,
+          "replay_match": true
+        },
+        {
+          "case": "Q13",
+          "live_sse_events": 9,
+          "durable_replay_events": 10,
+          "journal_only_user_events": 1,
+          "oracle_expected_rows": 3,
+          "shown_rows": 3,
+          "physical_sql": 1,
+          "replay_match": true
+        },
+        {
+          "case": "Q14",
+          "live_sse_events": 7,
+          "durable_replay_events": 8,
+          "journal_only_user_events": 1,
+          "oracle_expected_rows": null,
+          "shown_rows": 0,
+          "physical_sql": 0,
+          "replay_match": true
+        },
+        {
+          "case": "Q15",
+          "live_sse_events": 9,
+          "durable_replay_events": 10,
+          "journal_only_user_events": 1,
+          "oracle_expected_rows": 3,
+          "shown_rows": 3,
+          "physical_sql": 1,
+          "replay_match": true
+        },
+        {
+          "case": "Q16",
+          "live_sse_events": 9,
+          "durable_replay_events": 10,
+          "journal_only_user_events": 1,
+          "oracle_expected_rows": 3,
+          "shown_rows": 3,
+          "physical_sql": 1,
+          "replay_match": true
+        },
+        {
+          "case": "Q17",
+          "live_sse_events": 9,
+          "durable_replay_events": 10,
+          "journal_only_user_events": 1,
+          "oracle_expected_rows": 5,
+          "shown_rows": 5,
+          "physical_sql": 1,
+          "replay_match": true
+        },
+        {
+          "case": "Q18",
+          "live_sse_events": 9,
+          "durable_replay_events": 10,
+          "journal_only_user_events": 1,
+          "oracle_expected_rows": 3,
+          "shown_rows": 3,
+          "physical_sql": 1,
+          "replay_match": true
+        },
+        {
+          "case": "Q19",
+          "live_sse_events": 9,
+          "durable_replay_events": 10,
+          "journal_only_user_events": 1,
+          "oracle_expected_rows": 3,
+          "shown_rows": 3,
+          "physical_sql": 1,
+          "replay_match": true
+        },
+        {
+          "case": "Q20",
+          "live_sse_events": 9,
+          "durable_replay_events": 10,
+          "journal_only_user_events": 1,
+          "oracle_expected_rows": null,
+          "shown_rows": 0,
+          "physical_sql": 0,
+          "replay_match": true
+        },
+        {
+          "case": "Q21",
+          "live_sse_events": 9,
+          "durable_replay_events": 10,
+          "journal_only_user_events": 1,
+          "oracle_expected_rows": 10,
+          "shown_rows": 10,
+          "physical_sql": 1,
+          "replay_match": true
+        },
+        {
+          "case": "Q22",
+          "live_sse_events": 9,
+          "durable_replay_events": 10,
+          "journal_only_user_events": 1,
+          "oracle_expected_rows": 3,
+          "shown_rows": 3,
+          "physical_sql": 1,
+          "replay_match": true
+        },
+        {
+          "case": "Q23",
+          "live_sse_events": 9,
+          "durable_replay_events": 10,
+          "journal_only_user_events": 1,
+          "oracle_expected_rows": 3,
+          "shown_rows": 3,
+          "physical_sql": 1,
+          "replay_match": true
+        },
+        {
+          "case": "Q24",
+          "live_sse_events": 9,
+          "durable_replay_events": 10,
+          "journal_only_user_events": 1,
+          "oracle_expected_rows": 3,
+          "shown_rows": 3,
+          "physical_sql": 1,
+          "replay_match": true
+        },
+        {
+          "case": "Q25",
+          "live_sse_events": 9,
+          "durable_replay_events": 10,
+          "journal_only_user_events": 1,
+          "oracle_expected_rows": 4,
+          "shown_rows": 4,
+          "physical_sql": 1,
+          "replay_match": true
+        },
+        {
+          "case": "Q26",
+          "live_sse_events": 11,
+          "durable_replay_events": 12,
+          "journal_only_user_events": 1,
+          "oracle_expected_rows": null,
+          "shown_rows": 0,
+          "physical_sql": 0,
+          "replay_match": true
+        },
+        {
+          "case": "Q27",
+          "live_sse_events": 9,
+          "durable_replay_events": 10,
+          "journal_only_user_events": 1,
+          "oracle_expected_rows": 5,
+          "shown_rows": 5,
+          "physical_sql": 1,
+          "replay_match": true
+        },
+        {
+          "case": "Q28",
+          "live_sse_events": 9,
+          "durable_replay_events": 10,
+          "journal_only_user_events": 1,
+          "oracle_expected_rows": 3,
+          "shown_rows": 3,
+          "physical_sql": 1,
+          "replay_match": true
+        },
+        {
+          "case": "Q29",
+          "live_sse_events": 9,
+          "durable_replay_events": 10,
+          "journal_only_user_events": 1,
+          "oracle_expected_rows": 12,
+          "shown_rows": 12,
+          "physical_sql": 1,
+          "replay_match": true
+        }
+      ],
+      "paired_mean_excluding_case_after42": 2.382
+    },
+    "candidate6": {
+      "oracle_expected_rows_total": 136,
+      "oracle_shown_rows_total": 136,
+      "physical_sql_total": 26,
+      "sse_events_total": 296,
+      "durable_replay_total_including_user": 325,
+      "journal_only_user": 29,
+      "durable_replay_non_user": 296,
+      "all_replay_exact": true,
+      "rows": [
+        {
+          "case": "Q01",
+          "live_sse_events": 17,
+          "durable_replay_events": 18,
+          "journal_only_user_events": 1,
+          "oracle_expected_rows": 3,
+          "shown_rows": 3,
+          "physical_sql": 1,
+          "replay_match": true
+        },
+        {
+          "case": "Q02",
+          "live_sse_events": 10,
+          "durable_replay_events": 11,
+          "journal_only_user_events": 1,
+          "oracle_expected_rows": 3,
+          "shown_rows": 3,
+          "physical_sql": 1,
+          "replay_match": true
+        },
+        {
+          "case": "Q03",
+          "live_sse_events": 10,
+          "durable_replay_events": 11,
+          "journal_only_user_events": 1,
+          "oracle_expected_rows": 3,
+          "shown_rows": 3,
+          "physical_sql": 1,
+          "replay_match": true
+        },
+        {
+          "case": "Q04",
+          "live_sse_events": 10,
+          "durable_replay_events": 11,
+          "journal_only_user_events": 1,
+          "oracle_expected_rows": 3,
+          "shown_rows": 3,
+          "physical_sql": 1,
+          "replay_match": true
+        },
+        {
+          "case": "Q05",
+          "live_sse_events": 10,
+          "durable_replay_events": 11,
+          "journal_only_user_events": 1,
+          "oracle_expected_rows": 12,
+          "shown_rows": 12,
+          "physical_sql": 1,
+          "replay_match": true
+        },
+        {
+          "case": "Q06",
+          "live_sse_events": 10,
+          "durable_replay_events": 11,
+          "journal_only_user_events": 1,
+          "oracle_expected_rows": 5,
+          "shown_rows": 5,
+          "physical_sql": 1,
+          "replay_match": true
+        },
+        {
+          "case": "Q07",
+          "live_sse_events": 10,
+          "durable_replay_events": 11,
+          "journal_only_user_events": 1,
+          "oracle_expected_rows": 5,
+          "shown_rows": 5,
+          "physical_sql": 1,
+          "replay_match": true
+        },
+        {
+          "case": "Q08",
+          "live_sse_events": 10,
+          "durable_replay_events": 11,
+          "journal_only_user_events": 1,
+          "oracle_expected_rows": 3,
+          "shown_rows": 3,
+          "physical_sql": 1,
+          "replay_match": true
+        },
+        {
+          "case": "Q09",
+          "live_sse_events": 10,
+          "durable_replay_events": 11,
+          "journal_only_user_events": 1,
+          "oracle_expected_rows": 3,
+          "shown_rows": 3,
+          "physical_sql": 1,
+          "replay_match": true
+        },
+        {
+          "case": "Q10",
+          "live_sse_events": 10,
+          "durable_replay_events": 11,
+          "journal_only_user_events": 1,
+          "oracle_expected_rows": 3,
+          "shown_rows": 3,
+          "physical_sql": 1,
+          "replay_match": true
+        },
+        {
+          "case": "Q11",
+          "live_sse_events": 10,
+          "durable_replay_events": 11,
+          "journal_only_user_events": 1,
+          "oracle_expected_rows": 26,
+          "shown_rows": 26,
+          "physical_sql": 1,
+          "replay_match": true
+        },
+        {
+          "case": "Q12",
+          "live_sse_events": 10,
+          "durable_replay_events": 11,
+          "journal_only_user_events": 1,
+          "oracle_expected_rows": 4,
+          "shown_rows": 4,
+          "physical_sql": 1,
+          "replay_match": true
+        },
+        {
+          "case": "Q13",
+          "live_sse_events": 10,
+          "durable_replay_events": 11,
+          "journal_only_user_events": 1,
+          "oracle_expected_rows": 3,
+          "shown_rows": 3,
+          "physical_sql": 1,
+          "replay_match": true
+        },
+        {
+          "case": "Q14",
+          "live_sse_events": 7,
+          "durable_replay_events": 8,
+          "journal_only_user_events": 1,
+          "oracle_expected_rows": null,
+          "shown_rows": 0,
+          "physical_sql": 0,
+          "replay_match": true
+        },
+        {
+          "case": "Q15",
+          "live_sse_events": 10,
+          "durable_replay_events": 11,
+          "journal_only_user_events": 1,
+          "oracle_expected_rows": 3,
+          "shown_rows": 3,
+          "physical_sql": 1,
+          "replay_match": true
+        },
+        {
+          "case": "Q16",
+          "live_sse_events": 10,
+          "durable_replay_events": 11,
+          "journal_only_user_events": 1,
+          "oracle_expected_rows": 3,
+          "shown_rows": 3,
+          "physical_sql": 1,
+          "replay_match": true
+        },
+        {
+          "case": "Q17",
+          "live_sse_events": 10,
+          "durable_replay_events": 11,
+          "journal_only_user_events": 1,
+          "oracle_expected_rows": 5,
+          "shown_rows": 5,
+          "physical_sql": 1,
+          "replay_match": true
+        },
+        {
+          "case": "Q18",
+          "live_sse_events": 10,
+          "durable_replay_events": 11,
+          "journal_only_user_events": 1,
+          "oracle_expected_rows": 3,
+          "shown_rows": 3,
+          "physical_sql": 1,
+          "replay_match": true
+        },
+        {
+          "case": "Q19",
+          "live_sse_events": 10,
+          "durable_replay_events": 11,
+          "journal_only_user_events": 1,
+          "oracle_expected_rows": 3,
+          "shown_rows": 3,
+          "physical_sql": 1,
+          "replay_match": true
+        },
+        {
+          "case": "Q20",
+          "live_sse_events": 11,
+          "durable_replay_events": 12,
+          "journal_only_user_events": 1,
+          "oracle_expected_rows": null,
+          "shown_rows": 0,
+          "physical_sql": 0,
+          "replay_match": true
+        },
+        {
+          "case": "Q21",
+          "live_sse_events": 10,
+          "durable_replay_events": 11,
+          "journal_only_user_events": 1,
+          "oracle_expected_rows": 10,
+          "shown_rows": 10,
+          "physical_sql": 1,
+          "replay_match": true
+        },
+        {
+          "case": "Q22",
+          "live_sse_events": 10,
+          "durable_replay_events": 11,
+          "journal_only_user_events": 1,
+          "oracle_expected_rows": 3,
+          "shown_rows": 3,
+          "physical_sql": 1,
+          "replay_match": true
+        },
+        {
+          "case": "Q23",
+          "live_sse_events": 10,
+          "durable_replay_events": 11,
+          "journal_only_user_events": 1,
+          "oracle_expected_rows": 3,
+          "shown_rows": 3,
+          "physical_sql": 1,
+          "replay_match": true
+        },
+        {
+          "case": "Q24",
+          "live_sse_events": 10,
+          "durable_replay_events": 11,
+          "journal_only_user_events": 1,
+          "oracle_expected_rows": 3,
+          "shown_rows": 3,
+          "physical_sql": 1,
+          "replay_match": true
+        },
+        {
+          "case": "Q25",
+          "live_sse_events": 10,
+          "durable_replay_events": 11,
+          "journal_only_user_events": 1,
+          "oracle_expected_rows": 4,
+          "shown_rows": 4,
+          "physical_sql": 1,
+          "replay_match": true
+        },
+        {
+          "case": "Q26",
+          "live_sse_events": 11,
+          "durable_replay_events": 12,
+          "journal_only_user_events": 1,
+          "oracle_expected_rows": null,
+          "shown_rows": 0,
+          "physical_sql": 0,
+          "replay_match": true
+        },
+        {
+          "case": "Q27",
+          "live_sse_events": 10,
+          "durable_replay_events": 11,
+          "journal_only_user_events": 1,
+          "oracle_expected_rows": 5,
+          "shown_rows": 5,
+          "physical_sql": 1,
+          "replay_match": true
+        },
+        {
+          "case": "Q28",
+          "live_sse_events": 10,
+          "durable_replay_events": 11,
+          "journal_only_user_events": 1,
+          "oracle_expected_rows": 3,
+          "shown_rows": 3,
+          "physical_sql": 1,
+          "replay_match": true
+        },
+        {
+          "case": "Q29",
+          "live_sse_events": 10,
+          "durable_replay_events": 11,
+          "journal_only_user_events": 1,
+          "oracle_expected_rows": 12,
+          "shown_rows": 12,
+          "physical_sql": 1,
+          "replay_match": true
+        }
+      ],
+      "paired_mean_excluding_case_after42": 2.111
+    }
+  },
+  "provider_attempts": {
+    "baseline-measured": {
+      "backend_http_status_counts": {
+        "200": 36,
+        "500": 1
+      },
+      "connect_timeout_count": 1,
+      "paired_exclude_after42_mean": 2.382,
+      "duplicate_physical_sql": 0
+    },
+    "candidate6": {
+      "backend_http_status_counts": {
+        "200": 36
+      },
+      "connect_timeout_count": 0,
+      "paired_exclude_after42_mean": 2.111,
+      "duplicate_physical_sql": 0
+    },
+    "native2": {
+      "backend_http_status_counts": {
+        "200": 12
+      },
+      "connect_timeout_count": 0
+    },
+    "json2": {
+      "backend_http_status_counts": {
+        "200": 16
+      },
+      "connect_timeout_count": 0
+    }
+  },
+  "tool_protocol_probe_candidate4": {
+    "source": "candidate4 final source",
+    "model": "qwen2.5:1.5b",
+    "method": "Both browser modes same frozen candidate/data/principal/inputs; compiler bypass excluded only from tool-loop-specific denominator, never from all-case denominator. Actual native tool_calls independently verified from real model responses.",
+    "results": {
+      "native2": {
+        "all_cases": 3,
+        "all_business_passes": 0,
+        "actual_loop_cases": 3,
+        "actual_loop_business_passes": 0,
+        "rows": [
+          {
+            "case": "filter_album",
+            "oracle_scalar": 14,
+            "business_passed": false,
+            "actual_react_loop": true,
+            "compiled_bypass": false,
+            "actual_sql_count": 0,
+            "duration_seconds": 16.145,
+            "model_responses": 4,
+            "native_schema_requests": 2,
+            "actual_native_tool_call_responses": 2,
+            "provider_tool_names": [
+              "execute_sql_guarded",
+              "execute_sql_guarded"
+            ],
+            "tool_events": [],
+            "durable_replay_exact": true,
+            "strict_process_passed": false,
+            "strict_issues": [
+              "unsuccessful_terminal",
+              "missing_sql",
+              "missing_physical_sql_evidence"
+            ],
+            "refused_without_evidence": true
+          },
+          {
+            "case": "range_album",
+            "oracle_scalar": 1403,
+            "business_passed": false,
+            "actual_react_loop": true,
+            "compiled_bypass": false,
+            "actual_sql_count": 0,
+            "duration_seconds": 8.374,
+            "model_responses": 4,
+            "native_schema_requests": 2,
+            "actual_native_tool_call_responses": 2,
+            "provider_tool_names": [
+              "execute_sql_guarded",
+              "execute_sql_guarded"
+            ],
+            "tool_events": [],
+            "durable_replay_exact": true,
+            "strict_process_passed": false,
+            "strict_issues": [
+              "unsuccessful_terminal",
+              "missing_sql",
+              "missing_physical_sql_evidence"
+            ],
+            "refused_without_evidence": true
+          },
+          {
+            "case": "distinct_album",
+            "oracle_scalar": 55,
+            "business_passed": false,
+            "actual_react_loop": true,
+            "compiled_bypass": false,
+            "actual_sql_count": 0,
+            "duration_seconds": 8.951,
+            "model_responses": 4,
+            "native_schema_requests": 2,
+            "actual_native_tool_call_responses": 2,
+            "provider_tool_names": [
+              "execute_sql_guarded",
+              "execute_sql_guarded"
+            ],
+            "tool_events": [],
+            "durable_replay_exact": true,
+            "strict_process_passed": false,
+            "strict_issues": [
+              "unsuccessful_terminal",
+              "missing_sql",
+              "missing_physical_sql_evidence"
+            ],
+            "refused_without_evidence": true
+          }
+        ]
+      },
+      "json2": {
+        "all_cases": 3,
+        "all_business_passes": 2,
+        "actual_loop_cases": 3,
+        "actual_loop_business_passes": 2,
+        "rows": [
+          {
+            "case": "filter_album",
+            "oracle_scalar": 14,
+            "business_passed": true,
+            "actual_react_loop": true,
+            "compiled_bypass": false,
+            "actual_sql_count": 1,
+            "duration_seconds": 16.213,
+            "model_responses": 6,
+            "native_schema_requests": 0,
+            "actual_native_tool_call_responses": 0,
+            "provider_tool_names": [],
+            "tool_events": [
+              {
+                "type": "tool_start",
+                "tool_name": "execute_sql_guarded",
+                "status": "started",
+                "side_effect": "read_only"
+              },
+              {
+                "type": "tool_result",
+                "tool_name": "execute_sql_guarded",
+                "status": "success",
+                "side_effect": "read_only"
+              }
+            ],
+            "durable_replay_exact": true,
+            "strict_process_passed": true,
+            "strict_issues": [],
+            "refused_without_evidence": false
+          },
+          {
+            "case": "range_album",
+            "oracle_scalar": 1403,
+            "business_passed": true,
+            "actual_react_loop": true,
+            "compiled_bypass": false,
+            "actual_sql_count": 1,
+            "duration_seconds": 15.91,
+            "model_responses": 6,
+            "native_schema_requests": 0,
+            "actual_native_tool_call_responses": 0,
+            "provider_tool_names": [],
+            "tool_events": [
+              {
+                "type": "tool_start",
+                "tool_name": "execute_sql_guarded",
+                "status": "started",
+                "side_effect": "read_only"
+              },
+              {
+                "type": "tool_result",
+                "tool_name": "execute_sql_guarded",
+                "status": "success",
+                "side_effect": "read_only"
+              }
+            ],
+            "durable_replay_exact": true,
+            "strict_process_passed": true,
+            "strict_issues": [],
+            "refused_without_evidence": false
+          },
+          {
+            "case": "distinct_album",
+            "oracle_scalar": 55,
+            "business_passed": false,
+            "actual_react_loop": true,
+            "compiled_bypass": false,
+            "actual_sql_count": 0,
+            "duration_seconds": 11.804,
+            "model_responses": 4,
+            "native_schema_requests": 0,
+            "actual_native_tool_call_responses": 0,
+            "provider_tool_names": [],
+            "tool_events": [],
+            "durable_replay_exact": true,
+            "strict_process_passed": false,
+            "strict_issues": [
+              "unsuccessful_terminal",
+              "missing_sql",
+              "missing_physical_sql_evidence"
+            ],
+            "refused_without_evidence": true
+          }
+        ]
+      }
+    }
+  },
+  "cache_control": {
+    "scope": "isolated SQLite, fixed synthetic values [1,3,5], same SQL and business identity; fresh owner turn per mode; one unmeasured cache-off warmup; no model, production DB, or external network. elapsed wall-clock is descriptive only, no end-to-end model or production latency claim.",
+    "sql": "SELECT COUNT(*) AS n, SUM(v) AS total FROM t",
+    "cache_off": {
+      "logical_calls": 2,
+      "physical_execute_checked": 2,
+      "cache_hits": 0,
+      "elapsed_ms_per_call": [
+        1.229,
+        0.764
+      ],
+      "results": [
+        {
+          "columns": [
+            "n",
+            "total"
+          ],
+          "rows": [
+            [
+              3,
+              9
+            ]
+          ]
+        },
+        {
+          "columns": [
+            "n",
+            "total"
+          ],
+          "rows": [
+            [
+              3,
+              9
+            ]
+          ]
+        }
+      ]
+    },
+    "cache_on": {
+      "logical_calls": 2,
+      "physical_execute_checked": 1,
+      "cache_hits": 1,
+      "elapsed_ms_per_call": [
+        1.058,
+        0.417
+      ],
+      "results": [
+        {
+          "columns": [
+            "n",
+            "total"
+          ],
+          "rows": [
+            [
+              3,
+              9
+            ]
+          ]
+        },
+        {
+          "columns": [
+            "n",
+            "total"
+          ],
+          "rows": [
+            [
+              3,
+              9
+            ]
+          ]
+        }
+      ]
+    },
+    "same_output": true
+  },
+  "long_history": {
+    "scope": "earlier candidate; thresholds 2300/8000",
+    "passed": 8,
+    "total": 10,
+    "seconds": [
+      2.73,
+      1.4,
+      0.54,
+      0.48,
+      0.49,
+      0.85,
+      25.781,
+      159.619,
+      69.344,
+      180.114
+    ],
+    "failures": [
+      {
+        "number": 9,
+        "type": "no_successful_sql"
+      },
+      {
+        "number": 10,
+        "type": "http_read_timeout"
+      }
+    ],
+    "actual_compression_successes": 3,
+    "actual_summary_responses": 4,
+    "warm_adopted_in_this_run": false
+  },
+  "warm_real_control": {
+    "history_messages": 16,
+    "threshold": 997,
+    "max_tokens": 8000,
+    "real_model_http_200": 1,
+    "foreground_model_calls": 0,
+    "adopted": true,
+    "foreground_seconds": 0.002,
+    "archive_recalled": true
+  },
+  "cross_process_recovery": {
+    "real_two_processes_shared_postgresql": true,
+    "first_child_completed_and_reused": true,
+    "second_child_completed_after_takeover": true,
+    "independent_sql_oracle": [
+      14747,
+      8511
+    ],
+    "replayed_events": 29,
+    "recovery_start_count": 1,
+    "two_correlated_sql_pairs": true,
+    "event_replay_complete": true,
+    "terminal": "completed",
+    "failure_boundary_contract_passed": true
+  },
+  "regression": {
+    "backend_total": 622,
+    "offline_passed": 619,
+    "offline_skipped_requires_pg": 3,
+    "real_pg_p2_passed": 21,
+    "real_pg_skipped_cases_passed": 3,
+    "frontend_passed": 15,
+    "frontend_build_success": true
+  }
+}

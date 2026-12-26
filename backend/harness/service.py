@@ -244,11 +244,16 @@ class HarnessService:
         return self.release_controller.start_canary(candidate_id, actor, gate_decision_id, traffic_percent, tenant_ids, observation_seconds)
 
 
+from threading import Lock
+
+_init_lock = Lock()
 _service: Optional[HarnessService] = None
 
 
 def get_harness_service() -> HarnessService:
     global _service
     if _service is None:
-        _service = HarnessService()
+        with _init_lock:
+            if _service is None:
+                _service = HarnessService()
     return _service

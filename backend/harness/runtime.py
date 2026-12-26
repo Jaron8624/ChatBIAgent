@@ -203,11 +203,16 @@ class HarnessRuntime:
         return {"release": release.to_dict(), "observation": observation}
 
 
+from threading import Lock
+
+_init_lock = Lock()
 _runtime: Optional[HarnessRuntime] = None
 
 
 def get_harness_runtime() -> HarnessRuntime:
     global _runtime
     if _runtime is None:
-        _runtime = HarnessRuntime()
+        with _init_lock:
+            if _runtime is None:
+                _runtime = HarnessRuntime()
     return _runtime

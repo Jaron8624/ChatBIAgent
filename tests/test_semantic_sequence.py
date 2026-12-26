@@ -38,15 +38,27 @@ class SequenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(save.await_count,4)
 
     async def test_durable_complete_steps_are_not_reexecuted(self):
+        from infra.agent_runtime import turn
         execute=self.executor();saved=None
+        events=[]
+        async def emit(kind,event):
+            events.append((kind,copy.deepcopy(event)))
         async def persist(value):
             nonlocal saved
             saved=copy.deepcopy(value)
         with patch('core.semantic_sequence.SemanticCompilerRouter',return_value=self.router()):
-            first=await run_sequence(self.query,execute,save_progress=persist)
+            with turn() as scope:
+                first=await run_sequence(self.query,execute,save_progress=persist,on_tool_event=emit)
+                self.assertEqual(scope.calls,2)
             execute.reset_mock()
-            second=await run_sequence(self.query,execute,load_progress=AsyncMock(return_value=saved),save_progress=persist)
+            with turn() as scope:
+                second=await run_sequence(self.query,execute,load_progress=AsyncMock(return_value=saved),save_progress=persist,on_tool_event=emit)
+                self.assertEqual(scope.calls,0)
         self.assertEqual(first['answer'],second['answer']);execute.assert_not_awaited()
+        self.assertEqual([kind for kind,_ in events],['tool_start','tool_result','tool_start','tool_result'])
+        self.assertEqual(events[0][1]['call_id'],events[1][1]['call_id'])
+        self.assertEqual(events[2][1]['call_id'],events[3][1]['call_id'])
+        self.assertTrue(all(call['restored'] for call in second['tool_calls']))
 
     async def test_tied_first_place_requests_clarification(self):
         execute=self.executor(tie=True)

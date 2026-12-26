@@ -594,6 +594,10 @@ export default function ChatView({
 
         if (evt.type === 'finished') {
           finished = true
+          if (['failed','timeout','interrupted'].includes(evt.status || '') && !reportedError) {
+            reportedError = true
+            answer += '\n❌ 本轮未成功完成，请查看执行状态或恢复。'
+          }
           if (evt.model_used) setModelUsed(evt.model_used)
           latency = evt.latency_ms || 0
           if (evt.session_id && !reportedError) {
@@ -607,11 +611,17 @@ export default function ChatView({
         }
       }
       if (follow) await followTurn(sessionId, follow, receive, abortController.signal)
-      else await streamChat({
-        query, user_id: getApiContext().userId, session_id: sessionId,
-        knowledge_base_id: kbId || undefined, queued_input_id: item?.id, messages: history,
-        continue_read_only: !item && backgroundQueue && !wakePaused && sessionId.startsWith('sess_'),
-      }, receive, abortController.signal)
+      else {
+        const background = !item && backgroundQueue && !wakePaused && sessionId.startsWith('sess_')
+        await streamChat({
+          query, user_id: getApiContext().userId, session_id: sessionId,
+          knowledge_base_id: kbId || undefined, queued_input_id: item?.id, messages: history,
+          continue_read_only: background,
+          // Each distinct user turn has its own client idempotency key; durable
+          // queued turns retain the pre-existing queue input identifier.
+          request_id: !item && !background && getApiContext().userId > 0 ? crypto.randomUUID() : undefined,
+        }, receive, abortController.signal)
+      }
       if (!finished && !reportedError) throw new Error('连接提前断开，请重试。')
     } catch (e) {
       if ((e as Error).name === 'AbortError') {

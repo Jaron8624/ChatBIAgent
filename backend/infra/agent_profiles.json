@@ -1,0 +1,61 @@
+{
+  "main": {
+    "kind": "main",
+    "description": "协调、规划、执行、汇总；权限由会话治理约束。",
+    "tools": [
+      "*"
+    ],
+    "calls": 64,
+    "models": 48,
+    "seconds": 900,
+    "context_tokens": 32000,
+    "result_tokens": 16000,
+    "resumable": true,
+    "result_kind": "answer"
+  },
+  "data_worker": {
+    "kind": "subagent",
+    "description": "查询数据、校验表结构、必要时检索知识与原始引用；不执行写入。",
+    "tools": [
+      "execute_sql",
+      "get_table_schema",
+      "search_knowledge_base",
+      "recall_context"
+    ],
+    "calls": 16,
+    "models": 12,
+    "seconds": 120,
+    "context_tokens": 16000,
+    "result_tokens": 5000,
+    "resumable": true,
+    "result_kind": "data"
+  },
+  "schema_worker": {
+    "kind": "subagent",
+    "description": "仅查询可见的表结构、字段与关系；不执行 SQL 或修改数据。",
+    "tools": [
+      "get_table_schema"
+    ],
+    "calls": 3,
+    "models": 2,
+    "seconds": 60,
+    "context_tokens": 6000,
+    "result_tokens": 5000,
+    "resumable": false,
+    "result_kind": "schema"
+  },
+  "memory_worker": {
+    "kind": "subagent",
+    "description": "仅检索当前授权用户的历史偏好与相关记忆，不写入记忆。",
+    "tools": [
+      "get_memory"
+    ],
+    "calls": 3,
+    "models": 2,
+    "seconds": 60,
+    "context_tokens": 6000,
+    "result_tokens": 2000,
+    "resumable": false,
+    "result_kind": "memory"
+  }
+}

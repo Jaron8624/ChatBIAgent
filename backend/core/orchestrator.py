@@ -530,6 +530,7 @@ class Orchestrator:
         run_id: str,
         token_count: int = 0,
         execution_evidence: Optional[Dict[str, Any]] = None,
+        turn_status: str = "completed",
     ) -> bool:
         """Persist the visible transcript and idempotent memory-ingestion source."""
         visible_messages = Orchestrator._conversation_messages(messages)
@@ -551,6 +552,7 @@ class Orchestrator:
             user_id=user_id,
             messages=visible_messages,
             state={"run_status": "completed", "last_run_id": run_id,
+                   "last_turn_status": turn_status,
                    "last_execution_evidence": execution_evidence or {}},
             summary=answer[:200],
             token_count=token_count,
@@ -600,6 +602,8 @@ class Orchestrator:
             "status": status,
             "recoverable": bool(state.get("recoverable")),
             "updated_at": snapshot.updated_at,
+            "turn_id": state.get("active_run_id") or state.get("last_run_id"),
+            "turn_status": state.get("last_turn_status") or status,
         }
         run_id = state.get("active_run_id")
         if status not in {"running", "interrupted"} or not run_id:
@@ -623,16 +627,20 @@ class Orchestrator:
         return response
 
     @traced_operation("session.recover", layer="L1", stage="resume", request=True)
-    async def recover_session(self, session_id: str, user_id: int, tenant_id: str):
+    async def recover_session(self, session_id: str, user_id: int, tenant_id: str, *, on_event=None):
         from governance.service import get_governance
         from governance.context import business_context
         from infra.async_io import run_blocking
         service=await run_blocking(get_governance)
         ctx=await run_blocking(service.context,tenant_id,user_id,None,'',session_id)
-        with business_context(ctx):
-            return await self._recover_session_scoped(session_id,user_id,tenant_id)
+        from infra.agent_runtime import turn, bind_session
+        from infra.lifecycle import phase
+        with business_context(ctx), turn() as scope, phase("session_resume"):
+            bind_session(session_id)
+            async with asyncio.timeout(scope.remaining()):
+                return await self._recover_session_scoped(session_id,user_id,tenant_id,on_event=on_event)
 
-    async def _recover_session_scoped(self, session_id: str, user_id: int, tenant_id: str):
+    async def _recover_session_scoped(self, session_id: str, user_id: int, tenant_id: str, *, on_event=None):
         """Resume the latest incomplete graph run from its last durable checkpoint."""
         from memory.session_recovery import get_session_manager
         from infra.graph_checkpointer import (
@@ -687,6 +695,11 @@ class Orchestrator:
                     valid=await asyncio.to_thread(get_governance().active_rules,business)
                     if set(values['governed_rules_ids'])-{r['rule_id'] for r in valid}:
                         raise PermissionError('resumed_rule_no_longer_authorized')
+                # Resume has the same durable event identity and authorization
+                # as the interrupted turn. Capture actual continuation events,
+                # not fabricated replays of completed tool calls.
+                if on_event:
+                    await on_event(run_id,"recovery_start",{})
                 if checkpoint.next:
                     from core.context_store import context_identity
                     from governance.policy import knowledge_base
@@ -696,14 +709,27 @@ class Orchestrator:
                         await graph.aupdate_state(config, {"knowledge_base_id": resumed_kb})
                     from infra.session_inbox import background_dispatch
                     dispatch_token = background_dispatch.set(bool(values.get("background_read_only")))
+                    async def recovery_callback(kind, data):
+                        if on_event:
+                            await on_event(run_id,kind,data)
+                    event_token = _stream_callback.set(recovery_callback if on_event else None)
                     try:
                         with context_identity(user_id, tenant_id, session_id), retrieval_scope(ToolContext(
                                 user_id, tenant_id, session_id, resumed_kb)):
-                            result = await graph.ainvoke(None, config, durability="sync")
+                            from infra.agent_runtime import invoke_graph
+                            result = await invoke_graph(graph, None, config, manager)
+                    except BaseException:
+                        if on_event:
+                            await asyncio.shield(on_event(run_id,"recovery_interrupted",{}))
+                        raise
                     finally:
+                        _stream_callback.reset(event_token)
                         background_dispatch.reset(dispatch_token)
                 else:
                     result = dict(checkpoint.values or {})
+                    previous_budget = await manager.load_session_snapshot(config["configurable"]["thread_id"] + ":reservations")
+                    if previous_budget:
+                        result["execution_budget"] = previous_budget
                 answer = str(result.get("final_response") or "")
                 if not answer:
                     raise RuntimeError("检查点中没有可返回的最终答案")
@@ -711,8 +737,10 @@ class Orchestrator:
                     session_mgr, session_id=session_id, user_id=user_id, tenant_id=tenant_id,
                     messages=current.messages, query=query, answer=answer, run_id=run_id,
                     token_count=int(result.get("tokens_consumed", current.token_count) or 0),
+                    turn_status=("refused" if result.get("requires_human") else
+                                 "failed" if result.get("error_info") else "completed"),
                     execution_evidence={key: result.get(key) for key in
-                        ("tool_events", "react_result", "mcp_results", "compiled_sql", "analysis_plan")},
+                        ("tool_events", "react_result", "mcp_results", "compiled_sql", "analysis_plan", "execution_budget")},
                 )
         except BaseException:
             try:
@@ -733,6 +761,8 @@ class Orchestrator:
         result["session_id"] = session_id
         result["recovered"] = True
         result["recovered_run_id"] = run_id
+        result["turn_status"] = ("refused" if result.get("requires_human") else
+                                 "failed" if result.get("error_info") else "completed")
         return result
 
     async def _supervisor_node(self, state: AgentState) -> Dict[str, Any]:
@@ -748,86 +778,10 @@ class Orchestrator:
             await self._emit(session_id, "intent", {"intent": "complex_task", "confidence": 1.0})
             await self._emit(session_id, "node_complete", {"node": "supervisor", "latency_ms": elapsed})
             return {"intent": "complex_task", "intent_confidence": 1.0}
-        from chatbi.schema_retrieval import query_catalog
-        from chatbi import explore_chat as analysis
-        scope = [state.get(k) for k in ("tenant_id", "user_id", "session_id", "business_domain", "policy_hash")]
-        previous = state.get("previous_analysis") or {}
-        if previous.get("scope") != scope or previous.get("version") != analysis.VERSION:
-            previous = {}
-        if not query_catalog(query) and analysis.related(query.strip(), previous):
-            from infra.async_io import run_blocking
-            try:
-                follow = previous if analysis.is_followup(query.strip()) else None
-                hint = await analysis.propose(query)
-                spec = analysis.plan(query, follow, hint)
-                spec["scope"] = scope
-                sql_start = time.monotonic()
-                answer, sql, rows, labels = await run_blocking(analysis.execute, spec)
-                if len(spec["groups"]) == 1 and spec["order"]:
-                    spec["values"] = [str(row[0]) for row in rows]
-            except (PermissionError, ValueError, KeyError) as exc:
-                msg = str(exc) if isinstance(exc, analysis.Clarify) else "无法按当前权限和表结构核实结果，请检查可用的业务维度。"
-                await self._emit(session_id, "node_complete", {"node":"supervisor", "clarify":True})
-                return {"intent":"clarify", "final_response":msg}
-            elapsed = (time.monotonic()-sql_start)*1000
-            evidence = json.dumps({"columns":labels, "rows":rows, "row_count":len(rows)}, ensure_ascii=False)
-            await self._emit(session_id, "intent", {"intent":"data_query", "source":"ontology"})
-            await self._emit(session_id, "answer", {"content":answer})
-            await self._emit(session_id, "node_complete", {"node":"supervisor", "latency_ms":(time.time()-start)*1000})
-            return {"intent":"data_query", "final_response":answer, "verified_answer":answer,
-                    "analysis_plan":spec, "compiled_sql":sql,
-                    "tool_events":[{"tool_name":"execute_sql", "tool_type":"business",
-                                    "arguments":{"sql":sql}, "duration_ms":elapsed,
-                                    "status":"success", "side_effect":"read_only",
-                                    "result_summary":evidence,"result":evidence}]}
-        if match := re.fullmatch(r"运行已审核查询[：:]\s*(.{1,80})", query.strip()):
-            from chatbi.studio import chat_asset
-            from infra.async_io import run_blocking
-            try:
-                answer, evidence = await run_blocking(chat_asset, match[1].strip(),
-                    state.get("tenant_id", "default"), state["user_id"])
-            except (KeyError, PermissionError, ValueError):
-                await self._emit(session_id, "node_complete", {"node":"supervisor", "clarify":True})
-                return {"intent":"clarify", "final_response":"请在当前业务域的指标工作台核对查询名称、审批状态及权限。"}
-            elapsed = (time.time()-start)*1000
-            await self._emit(session_id, "intent", {"intent":"data_query", "source":"approved_asset"})
-            await self._emit(session_id, "answer", {"content":answer})
-            await self._emit(session_id, "node_complete", {"node":"supervisor", "latency_ms":elapsed})
-            return {"intent":"data_query", "final_response":answer, "verified_answer":answer,
-                    "tool_events":[{"tool_name":"run_approved_asset", "tool_type":"business",
-                                    "arguments":{"id":evidence["asset_id"]}, "duration_ms":elapsed,
-                                    "status":"success", "side_effect":"read_only",
-                                    "result":json.dumps(evidence,ensure_ascii=False)}]}
-        catalog = query_catalog(effective)
-        if catalog and re.search(r"多少|总数|数量|统计|计算|求和|找出|最多|降序|列出", effective):
-            from chatbi.text2sql_pipeline import compile_catalog_year_count
-            compiled = compile_catalog_year_count(effective, catalog)
-            elapsed = (time.time() - start) * 1000
-            await self._emit(session_id, "intent", {"intent": "data_query", "confidence": 1.0})
-            await self._emit(session_id, "node_complete", {"node": "supervisor", "latency_ms": elapsed, "intent": "data_query"})
-            return {"intent": "data_query", "intent_confidence": 1.0, "compiled_plan": compiled}
-        from chatbi.calendar_assets import match_calendar, sales_clarification
-        if not catalog and query == effective and (question := sales_clarification(query)):
-            await self._emit(session_id, "intent", {"intent": "clarify", "confidence": 1.0})
-            await self._emit(session_id, "node_complete", {"node": "supervisor", "latency_ms": (time.time()-start)*1000, "clarify": True})
-            return {"intent": "clarify", "intent_confidence": 1.0, "final_response": question}
-        if not catalog and query == effective and match_calendar(query):
-            from chatbi.text2sql_pipeline import SemanticCompilerRouter
-            from infra.async_io import run_blocking
-            routed = await run_blocking(SemanticCompilerRouter(include_bounds=True).compile_if_supported, query)
-            if routed.get("asset"):
-                await self._emit(session_id, "intent", {"intent": "data_query", "confidence": 1.0, "source": routed["asset"]["id"]})
-                await self._emit(session_id, "node_complete", {"node": "supervisor", "latency_ms": (time.time()-start)*1000})
-                return {"intent": "data_query", "intent_confidence": 1.0, "compiled_plan": routed}
-        if enabled('ORCHESTRATOR_FAST_COUNT') and scalar_count_request(effective):
-            from chatbi.text2sql_pipeline import SemanticCompilerRouter
-            from infra.async_io import run_blocking
-            routed = await run_blocking(SemanticCompilerRouter().compile_if_supported, effective)
-            if routed.get('compiled') and routed.get('ir',{}).get('metrics') == ['order_count']:
-                elapsed=(time.time()-start)*1000
-                await self._emit(session_id, 'intent', {'intent':'data_query','confidence':1.0,'latency_ms':elapsed,'source':'closed_count_grammar'})
-                await self._emit(session_id, 'node_complete', {'node':'supervisor','latency_ms':elapsed,'intent':'data_query'})
-                return {'intent':'data_query','intent_confidence':1.0,'compiled_plan':routed}
+        from chatbi.direct_route import resolve
+        resolved = await resolve(state, query, effective, session_id, start, self._emit)
+        if resolved is not None:
+            return resolved
         intent, confidence, clarify = await self.intent_recognizer.recognize(
             query,
             session_id,
@@ -1004,6 +958,7 @@ class Orchestrator:
                 await self._emit(state["session_id"], kind, {
                     "call_id": event["call_id"], "tool_name": event["tool"],
                     "status": event["status"], "duration_ms": event.get("duration_ms"),
+                    "side_effect": event.get("side_effect", "unknown"),
                     "occurred_at": event.get("finished_at") or event["started_at"],
                 })
 
@@ -1013,9 +968,12 @@ class Orchestrator:
             if not knowledge_only and not catalog and enabled('ORCHESTRATOR_COMPILED_WORKERS'):
                 from core.semantic_sequence import run_sequence
                 from chatbi.sql_guard import SQLGuardPipeline
-                react_result = await run_sequence(state['query'], SQLGuardPipeline(max_repair_rounds=0).run,
+                from functools import partial
+                execute_step = partial(SQLGuardPipeline(max_repair_rounds=0).run, admitted=True)
+                react_result = await run_sequence(state['query'], execute_step,
                     load_progress=load_progress if execution_thread and manager.saver else None,
-                    save_progress=save_progress if execution_thread and manager.saver else None)
+                    save_progress=save_progress if execution_thread and manager.saver else None,
+                    on_tool_event=emit_tool_event if _stream_callback.get() and state.get("session_id") else None)
             if react_result is None:
                 from chatbi.semantic_layer import get_query_metric_context
                 react_result = await self.react_agent.run(
@@ -1086,6 +1044,7 @@ class Orchestrator:
                         "started_at": item.get("started_at"),
                         "finished_at": item.get("finished_at"),
                         "side_effect": item.get("side_effect", "unknown"),
+                        "restored": bool(item.get("restored")),
                     }
                     for item in react_result.get("tool_calls", [])
                 ],
@@ -1145,12 +1104,14 @@ class Orchestrator:
                     ongoing = await manager.load_session_snapshot(progress_id) if progress_id else None
                 except Exception as exc:
                     raise ToolEvidencePersistenceError("coordinator_progress_unavailable") from exc
+                worker_state = {**state, "messages": collaboration.worker_messages(
+                    state.get("messages") or [], "data_worker")}
                 if ongoing is None and enabled('ORCHESTRATOR_COMPILED_WORKERS'):
-                    compiled = await self._nl_compile_node({**state, 'query':q, 'rewritten_query':q, 'compiled_plan':None})
+                    compiled = await self._nl_compile_node({**worker_state, 'query':q, 'rewritten_query':q, 'compiled_plan':None})
                     if compiled.get('compile_status') == 'semantic_compiled':
                         return {"result": '\n'.join(compiled.get('mcp_results',[])),
                                 "tool_events": compiled.get('tool_events',[])}
-                fallback = await self._react_node({**state, "query": q, "rewritten_query": q,
+                fallback = await self._react_node({**worker_state, "query": q, "rewritten_query": q,
                     "compile_status": "llm_fallback", "plan_steps": [], "previous_tool_evidence": []},
                     config={"configurable": {"thread_id": progress_id, "child_snapshot": ongoing}} if progress_id else None)
                 events = fallback.get("tool_events") or []
@@ -1343,18 +1304,22 @@ class Orchestrator:
             ir = routed["ir"]
             query = state.get("rewritten_query") or state["query"]
             if routed.get("compiled") and scalar_count_request(query) and not count_scope_matches(query, ir):
+                await self._emit(sid,"node_complete",{"node":"nl_compile","latency_ms":(time.time()-start)*1000,"route":"llm_fallback"})
                 return {"schema_linking": ir, "compile_status": "llm_fallback"}
             if routed.get("compiled"):
                 asset = routed.get("asset")
                 if asset:
                     from chatbi.calendar_assets import match_calendar, render_calendar
                     if query != state["query"] or match_calendar(query) != asset:
+                        await self._emit(sid,"node_complete",{"node":"nl_compile","latency_ms":(time.time()-start)*1000,"route":"llm_fallback"})
                         return {"schema_linking": ir, "compile_status": "llm_fallback"}
-                guarded = await SQLGuardPipeline(max_repair_rounds=0 if asset else 3).run(routed["sql"], state["query"])
+                async def emit_guard(kind, event):
+                    await self._emit(sid, kind, event)
+                guarded = await SQLGuardPipeline(max_repair_rounds=0 if asset else 3).run(
+                    routed["sql"], state["query"], on_tool_event=emit_guard)
                 if guarded.ok:
                     latency = (time.time() - start) * 1000
                     self.monitor.record("nl_compile", latency, True, tokens=0)
-                    await self._emit(sid, "node_complete", {"node": "nl_compile", "latency_ms": round(latency, 1), "route": "semantic_compiled"})
                     from chatbi.semantic_layer import explicit_count_metrics
                     answer = None
                     if enabled("ORCHESTRATOR_FAST_COUNT"):
@@ -1369,7 +1334,12 @@ class Orchestrator:
                         answer = render_calendar(routed, guarded)
                     elif not answer and ir.get("metrics") == ["sales_revenue"]:
                         answer = rendered_category_revenue(query, guarded, ir.get("limit"))
-                    return {"verified_answer":answer,"schema_linking": ir, "metric_plan": routed.get("metric_plan"), "compiled_sql": guarded.sql, "compile_status": "semantic_compiled", "mcp_results": [f"[语义层确定性查询]\n{guarded.to_json()}"], "tool_events": [{"tool_name": "execute_sql", "tool_type": "business", "arguments": {"sql": guarded.sql}, "status": "success", "duration_ms": latency, "result_summary": guarded.to_json(), "result":guarded.to_json(),"side_effect": "read_only"}]}
+                    # Only the guard-selected final SQL may support the answer.
+                    # Earlier repaired attempts remain in the streamed journal.
+                    evidence = {**guarded.execution_events[-1], "result":guarded.to_json(),
+                                "result_summary":guarded.to_json()}
+                    await self._emit(sid, "node_complete", {"node": "nl_compile", "latency_ms": round(latency, 1), "route": "semantic_compiled"})
+                    return {"verified_answer":answer,"schema_linking": ir, "metric_plan": routed.get("metric_plan"), "compiled_sql": guarded.sql, "compile_status": "semantic_compiled", "mcp_results": [f"[语义层确定性查询]\n{guarded.to_json()}"], "tool_events": [evidence]}
                 ir["reasons"].append("编译 SQL 未通过守卫，降级 LLM")
             latency = (time.time() - start) * 1000
             self.monitor.record("nl_compile", latency, True, tokens=0)
@@ -1379,6 +1349,7 @@ class Orchestrator:
             latency = (time.time() - start) * 1000
             self.monitor.record("nl_compile", latency, False, tokens=0)
             logger.warning(f"语义编译失败，降级 LLM: {exc}")
+            await self._emit(sid, "node_complete", {"node":"nl_compile", "latency_ms":round(latency,1), "route":"llm_fallback"})
             return {"compile_status": "llm_fallback", "error_info": f"语义编译降级: {exc}"}
 
     async def _retrieve_all_node(self, state: AgentState) -> Dict[str, Any]:
@@ -1467,7 +1438,8 @@ class Orchestrator:
         if data_intent and "knowledge" not in task.sources and not plan_only(query) and not sql_results:
             answer = "本轮没有成功执行的 SQL 查询结果，暂时无法确认所问的业务数据。"
             await self._emit(state.get("session_id", ""), "answer", {"content": answer})
-            return {"final_response": answer, "answer_buffered": False}
+            await self._emit(state.get("session_id", ""), "node_complete", {"node":"synthesize", "latency_ms":(time.time()-syn_start)*1000, "passed":False})
+            return {"final_response": answer, "answer_buffered": False, "error_info":"no_sql_evidence"}
         if data_intent and len(task.steps) > 1 and len(sql_results) == len(task.steps):
             from chatbi.semantic_layer import explicit_count_metrics
             if all(explicit_count_metrics(step) == result["columns"]
@@ -1899,7 +1871,7 @@ class Orchestrator:
     async def process(
         self, query, user_id, session_id, knowledge_base_id=None, messages=None,
         on_event=None, tenant_id="", memory_sources=None, domain_id=None, project_id="",
-        start_guard=None, claim_inbox=None,
+        start_guard=None, claim_inbox=None, request_receipt=None,
     ):
         from governance.service import get_governance
         from governance.context import business_context, matching_request
@@ -1912,30 +1884,47 @@ class Orchestrator:
                                      domain_id, project_id, session_id)
         knowledge_base_id = knowledge_base(ctx, knowledge_base_id)
         from infra.lifecycle import phase
-        with business_context(ctx), phase("session_turn") as finish:
-            selected = []
-            if not self._safety_policy(query):
-                from governance.retrieval import recall_rules
-                rules = await run_blocking(governance.active_rules, ctx)
-                selected = await traced_await(
-                    "evolution.rule_recall", recall_rules(query, rules), stage="context")
-            ctx.signals.append({'kind':'selected_rules','rules':selected})
-            callback_token = _stream_callback.set(on_event)
-            try:
-                result = await self._process_scoped(query, user_id, session_id, knowledge_base_id,
-                    messages, on_event, tenant_id, memory_sources, start_guard, claim_inbox)
-            finally:
-                _stream_callback.reset(callback_token)
-            if result.get('error_info'):
-                finish('failed')
-            result['business_domain'] = ctx.domain
-            result['policy_hash'] = ctx.policy_hash
-            result['governed_rules_used'] = [r['rule_id'] for r in selected]
-            try:
-                await run_blocking(governance.observe, ctx, session_id, result, query)
-            except Exception:
-                logger.exception('业务域运营事件保存失败')
-            return result
+        from infra.agent_runtime import turn
+        from contextlib import AsyncExitStack
+        with business_context(ctx), turn() as scope, phase("session_turn") as finish:
+            async with AsyncExitStack() as stack:
+                await stack.enter_async_context(asyncio.timeout(scope.remaining()))
+                # For a live canonical session take the same PostgreSQL lock
+                # before context prep/retrieval or any model work. New sessions
+                # are allocated below; their durable request key prevents
+                # duplicate submission even before an ID exists.
+                from infra.graph_checkpointer import checkpoint_thread_id, get_graph_checkpointer_manager
+                manager = get_graph_checkpointer_manager()
+                if user_id > 0 and isinstance(session_id, str) and session_id.startswith("sess_") and manager.saver:
+                    from memory.session_recovery import get_session_manager
+                    sessions = await get_session_manager()
+                    if await sessions.resume_session(session_id, user_id, tenant_id or "default"):
+                        await stack.enter_async_context(manager.session_lock(
+                            checkpoint_thread_id(session_id, user_id, tenant_id or "default")))
+                selected = []
+                if not self._safety_policy(query):
+                    from governance.retrieval import recall_rules
+                    rules = await run_blocking(governance.active_rules, ctx)
+                    selected = await traced_await(
+                        "evolution.rule_recall", recall_rules(query, rules), stage="context")
+                ctx.signals.append({'kind':'selected_rules','rules':selected})
+                callback_token = _stream_callback.set(on_event)
+                try:
+                    async with asyncio.timeout(scope.remaining()):
+                        result = await self._process_scoped(query, user_id, session_id, knowledge_base_id,
+                            messages, on_event, tenant_id, memory_sources, start_guard, claim_inbox, request_receipt)
+                finally:
+                    _stream_callback.reset(callback_token)
+                if result.get('error_info'):
+                    finish('failed')
+                result['business_domain'] = ctx.domain
+                result['policy_hash'] = ctx.policy_hash
+                result['governed_rules_used'] = [r['rule_id'] for r in selected]
+                try:
+                    await run_blocking(governance.observe, ctx, session_id, result, query)
+                except Exception:
+                    logger.exception('业务域运营事件保存失败')
+                return result
 
     @traced_operation("agent.execute", stage="orchestrator", request=True)
     async def _process_scoped(
@@ -1948,7 +1937,7 @@ class Orchestrator:
         on_event=None,
         tenant_id: str = "",
         memory_sources: Optional[List[Dict]] = None,
-        start_guard=None, claim_inbox=None,
+        start_guard=None, claim_inbox=None, request_receipt=None,
     ) -> Dict[str, Any]:
         """
         入口：执行多 Agent 编排流程（集成 Skills + Session 恢复）
@@ -1993,7 +1982,31 @@ class Orchestrator:
                 "otel_trace": tracer.to_otel(root_span.trace_id),
                 "session_id": session_id,
             }
-            run_id = None
+            run_id = request_receipt.run_id if request_receipt else uuid.uuid4().hex
+            durable = False
+            from infra.graph_checkpointer import checkpoint_thread_id, get_graph_checkpointer_manager
+            if user_id > 0 and not claim_inbox and get_graph_checkpointer_manager().saver:
+                from infra.agent_runtime import bind_session
+                from memory.session_recovery import get_session_manager
+                manager = get_graph_checkpointer_manager()
+                sessions = await get_session_manager()
+                sid, snapshot = await sessions.resume_or_create(session_id, user_id, tenant_id)
+                async with manager.session_lock(checkpoint_thread_id(sid, user_id, tenant_id)):
+                    current = await sessions.resume_session(sid, user_id, tenant_id)
+                    if current and (current.state.get("run_status") in {"running","interrupted"}
+                                    or (snapshot and current.updated_at != snapshot.updated_at) or snapshot is None):
+                        raise RuntimeError("会话执行状态已改变，请重新加载后重试")
+                    if start_guard:
+                        await start_guard(sid)
+                    visible = self._conversation_messages(current.messages if current else messages)
+                    visible.append({"role":"user","content":query})
+                    await self._save_completed_session_turn(sessions,session_id=sid,user_id=user_id,
+                        tenant_id=tenant_id,messages=visible,query=query,answer=response,run_id=run_id,turn_status="refused")
+                    if request_receipt:
+                        await request_receipt.bind(sid,run_id)
+                    session_id = sid
+                    bind_session(sid)
+                    durable = True
             if start_guard and claim_inbox:
                 from infra.graph_checkpointer import checkpoint_thread_id, get_graph_checkpointer_manager
                 from memory.session_recovery import get_session_manager
@@ -2005,7 +2018,7 @@ class Orchestrator:
                     current = await sessions.resume_session(session_id, user_id, tenant_id)
                     if not current:
                         raise PermissionError("session_not_found")
-                    run_id = uuid.uuid4().hex
+                    durable = True
                     visible = self._conversation_messages(current.messages)
                     visible.extend([{"role": "user", "content": query},
                                     {"role": "assistant", "content": response}])
@@ -2016,8 +2029,9 @@ class Orchestrator:
                         raise RuntimeError("queued_safety_answer_not_saved")
             if on_event:
                 await self._emit(session_id, "session", {"session_id": session_id,
-                    **({"run_id": run_id, "durable": True} if run_id else {})})
+                    "run_id": run_id, "durable": durable})
                 await self._emit(session_id, "done", {"latency_ms": 0.0, "trace_id": root_span.trace_id})
+            result.update(session_id=session_id, run_id=run_id, turn_status="refused")
             return result
 
         from core.query_rewriter import QueryRewriter
@@ -2027,6 +2041,8 @@ class Orchestrator:
         session_mgr = await get_session_manager()
         resumed_sid, snapshot = await traced_await("session.restore",
             session_mgr.resume_or_create(session_id, user_id, tenant_id), layer="L1", stage="session")
+        from infra.agent_runtime import bind_session
+        bind_session(resumed_sid)
         if user_id > 0 and resumed_sid != session_id:
             from governance.service import get_governance
             ctx = current_business_context()
@@ -2167,7 +2183,7 @@ class Orchestrator:
         )
         graph_manager = get_graph_checkpointer_manager()
         graph = self._get_graph()
-        run_id = uuid.uuid4().hex
+        run_id = request_receipt.run_id if request_receipt else uuid.uuid4().hex
         has_checkpointer = graph_manager.saver is not None
         if user_id > 0 and not has_checkpointer and session_persistence_required():
             raise RuntimeError("会话持久化必需，但 graph checkpointer 未启用")
@@ -2217,6 +2233,8 @@ class Orchestrator:
             if not saved:
                 raise PermissionError("该会话已删除，不能继续写入")
             run_state_saved = True
+            if request_receipt:
+                await request_receipt.bind(resumed_sid, run_id)
 
         @traced_operation("session.save_completed", layer="L1", stage="session")
         async def persist_completed_state(result):
@@ -2232,8 +2250,10 @@ class Orchestrator:
                     answer=str(result.get("final_response") or result.get("response") or ""),
                     run_id=run_id,
                     token_count=int(result.get("tokens_consumed", 0) or 0),
+                    turn_status=("refused" if result.get("requires_human") else
+                                 "failed" if result.get("error_info") else "completed"),
                     execution_evidence={key: result.get(key) for key in
-                        ("tool_events", "react_result", "mcp_results", "compiled_sql", "analysis_plan")},
+                        ("tool_events", "react_result", "mcp_results", "compiled_sql", "analysis_plan", "execution_budget")},
                 )
 
         @traced_operation("session.save_interrupted", layer="L1", stage="session")
@@ -2267,11 +2287,10 @@ class Orchestrator:
                 })
             with context_identity(user_id, tenant_id, resumed_sid), retrieval_scope(ToolContext(
                     user_id, tenant_id, resumed_sid, knowledge_base_id or "默认知识库")):
-                if graph_config is None:
-                    result = await graph.ainvoke(initial_state)
-                else:
-                    result = await graph.ainvoke(
-                        None if claim_inbox else initial_state, graph_config, durability="sync")
+                from infra.agent_runtime import invoke_graph
+                result = await invoke_graph(
+                    graph, None if graph_config and claim_inbox else initial_state,
+                    graph_config, graph_manager if graph_config else None)
                 return attach_current_usage(result)
 
         # 执行。检查点启用时，同一会话的执行、恢复和删除由 PostgreSQL
@@ -2323,6 +2342,9 @@ class Orchestrator:
         result["latency_ms"] = total_latency
         result["model_used"] = initial_state["model_used"]
         result["session_id"] = resumed_sid
+        result["run_id"] = run_id
+        result["turn_status"] = ("refused" if result.get("requires_human") else
+                                 "failed" if result.get("error_info") else "completed")
 
         result["trace_id"] = root_span.trace_id
         result["spans"] = tracer.get_trace(root_span.trace_id)

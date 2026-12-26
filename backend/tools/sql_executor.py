@@ -72,7 +72,7 @@ def _readonly_authorizer(action, arg1, arg2, database_name, trigger_name):
     return sqlite3.SQLITE_OK
 
 
-def _get_conn():
+def _get_conn(timeout=5.0, deadline=None, progress_handler=None):
     """创建双库只读连接：主库 Olist + ATTACH Chinook"""
     olist_path = os.path.abspath(_OLIST_DB_PATH)
     chinook_path = os.path.abspath(_CHINOOK_DB_PATH)
@@ -81,7 +81,9 @@ def _get_conn():
         raise FileNotFoundError(f"Olist 数据库不存在: {olist_path}")
 
     # 打开 Olist 为主库
-    conn = sqlite3.connect(_read_only_uri(olist_path), uri=True)
+    conn = sqlite3.connect(_read_only_uri(olist_path), uri=True, timeout=timeout)
+    if progress_handler:
+        conn.set_progress_handler(progress_handler, 1000)
     conn.row_factory = sqlite3.Row
 
     # ATTACH Chinook 为附加库（只读）
@@ -97,6 +99,13 @@ def _get_conn():
         from tools.projection import projected
         with closing(conn) as source:
             conn = projected(source, ctx.policy)
+    # Trusted connection configuration happens before installing the authorizer.
+    # Never allow user SQL to execute a PRAGMA merely to set a deadline.
+    if deadline is not None:
+        remaining_ms = max(1, int((deadline - time.monotonic()) * 1000))
+        conn.execute(f"PRAGMA busy_timeout = {remaining_ms}")
+    if progress_handler:
+        conn.set_progress_handler(progress_handler, 1000)
     # 引擎级只读：禁止任何写操作
     conn.execute("PRAGMA query_only = ON")
     conn.set_authorizer(_readonly_authorizer)
@@ -133,13 +142,31 @@ def execute_sql(sql: str) -> str:
     if not _validate_sql(sql):
         return json.dumps({"error": "仅支持 SELECT 查询，禁止写操作"}, ensure_ascii=False)
 
+    from infra.agent_runtime import read_sql
+    return read_sql(sql, (_OLIST_DB_PATH, _CHINOOK_DB_PATH), _execute_checked)
+
+
+def _execute_checked(sql):
     try:
-        with closing(_get_conn()) as conn:
-            timeout = float(os.getenv("SQL_EXECUTION_TIMEOUT_SECONDS", "30"))
-            if not math.isfinite(timeout) or not 0 < timeout <= 300:
-                raise ValueError("invalid_sql_execution_timeout")
-            deadline = time.monotonic() + timeout
-            conn.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
+        from infra.agent_runtime import active, LimitExceeded
+        scope = active.get()
+        timeout = float(os.getenv("SQL_EXECUTION_TIMEOUT_SECONDS", "30"))
+        if not math.isfinite(timeout) or not 0 < timeout <= 300:
+            raise ValueError("invalid_sql_execution_timeout")
+        scopes = list(scope._chain()) if scope else []
+        if scopes:
+            timeout = min(timeout, *(0.0 if item.closed else item.remaining() for item in scopes))
+        if timeout <= 0:
+            raise LimitExceeded("turn_timeout")
+        deadline = time.monotonic() + timeout
+
+        def expired():
+            return int(time.monotonic() >= deadline or any(
+                item.closed or item.remaining() <= 0 for item in scopes))
+
+        with closing(_get_conn(timeout=timeout, deadline=deadline, progress_handler=expired)) as conn:
+            if expired():
+                raise LimitExceeded("turn_timeout")
             cursor = conn.cursor()
             cursor.execute(sql)
             rows = cursor.fetchall()

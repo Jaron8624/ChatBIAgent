@@ -168,8 +168,16 @@ class DurableSessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(snapshot.messages, [{"role": "user", "content": "query"}, {"role": "assistant", "content": "answer"}])
 
     async def test_pending_run_recovers_pointer_with_real_graph_and_blank_namespace(self):
+        orchestrator = object.__new__(Orchestrator)
+        observed = []
+        async def capture(run_id,kind,data):
+            observed.append((run_id,kind,data))
+        async def answer(state):
+            await orchestrator._emit("sid","tool_start",{"tool_name":"execute_sql","call_id":"fixture-call","side_effect":"read_only"})
+            await orchestrator._emit("sid","tool_result",{"tool_name":"execute_sql","call_id":"fixture-call","side_effect":"read_only","status":"success"})
+            return {"final_response":"finished"}
         builder = StateGraph(AgentState)
-        builder.add_node("answer", lambda state: {"final_response": "finished"})
+        builder.add_node("answer", answer)
         builder.add_edge(START, "answer")
         builder.add_edge("answer", END)
         graph = builder.compile(checkpointer=self.graph_manager.saver, interrupt_before=["answer"])
@@ -179,17 +187,44 @@ class DurableSessionTests(unittest.IsolatedAsyncioTestCase):
         await graph.ainvoke({"query": "original", "messages": []}, config, durability="sync")
         await self.save({"run_status": "interrupted", "active_run_id": "run1", "active_query": "original",
                          "active_thread_id": run_thread, "active_checkpoint_ns": "", "recoverable": True})
-        orchestrator = object.__new__(Orchestrator)
         orchestrator._graph = graph
         status = await orchestrator.execution_status("sid", 11, "tenant")
         self.assertEqual(status["next_nodes"], ["answer"])
-        result = await orchestrator.recover_session("sid", 11, "tenant")
+        result = await orchestrator.recover_session("sid", 11, "tenant", on_event=capture)
+        self.assertEqual([kind for _,kind,_ in observed],["recovery_start","tool_start","tool_result"])
+        self.assertTrue(all(run_id == "run1" for run_id,_,_ in observed))
+        self.assertEqual(observed[1][2]["call_id"],observed[2][2]["call_id"])
+        self.assertEqual(result["turn_status"],"completed")
         self.assertEqual(result["final_response"], "finished")
         self.assertTrue(result["recovered"])
         snapshot = await self.sessions.resume_session("sid", 11, "tenant")
         self.assertEqual([m["role"] for m in snapshot.messages], ["user", "assistant"])
         self.assertEqual(snapshot.state["run_status"], "completed")
         self.assertEqual((await graph.aget_state(config)).next, ())
+
+    async def test_recovery_failure_records_interrupted_boundary(self):
+        orchestrator = object.__new__(Orchestrator)
+        observed=[]
+        async def capture(run_id,kind,data):
+            observed.append((run_id,kind))
+        async def broken(state):
+            raise RuntimeError("fixture interruption")
+        builder=StateGraph(AgentState)
+        builder.add_node("broken",broken)
+        builder.add_edge(START,"broken")
+        builder.add_edge("broken",END)
+        graph=builder.compile(checkpointer=self.graph_manager.saver,interrupt_before=["broken"])
+        thread=checkpoint_thread_id("sid",11,"tenant")
+        run_thread=checkpoint_run_thread_id(thread,"run1")
+        await graph.ainvoke({"query":"original","messages":[]},{"configurable":{"thread_id":run_thread,"checkpoint_ns":""}},durability="sync")
+        await self.save({"run_status":"interrupted","active_run_id":"run1","active_query":"original",
+                         "active_thread_id":run_thread,"active_checkpoint_ns":"","recoverable":True})
+        orchestrator._graph=graph
+        with self.assertRaisesRegex(RuntimeError,"fixture interruption"):
+            await orchestrator.recover_session("sid",11,"tenant",on_event=capture)
+        self.assertEqual(observed,[("run1","recovery_start"),("run1","recovery_interrupted")])
+        snapshot=await self.sessions.resume_session("sid",11,"tenant")
+        self.assertEqual(snapshot.state["run_status"],"interrupted")
 
     async def test_late_interrupted_save_cannot_overwrite_completed_run(self):
         await self.save({"run_status": "completed", "last_run_id": "run1"})

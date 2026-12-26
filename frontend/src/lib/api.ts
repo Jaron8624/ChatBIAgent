@@ -75,6 +75,10 @@ export interface StreamEvent {
   duration_ms?: number | null
   tool_name?: string
   status?: string
+  accepted?: boolean
+  code?: string
+  execution_budget?: Record<string, unknown>
+  item?: { thread_id: string; turn_id: string; item_id: string; logical_item_id: string; cursor: number; kind: string; status: string; terminal: boolean }
   branch_preview?: {
     partial_answer: string
     activity: { type: string; call_id?: string; tool_name?: string; node?: string; status?: string }[]
@@ -159,6 +163,8 @@ export async function streamChat(
     knowledge_base_id?: string
     queued_input_id?: string
     continue_read_only?: boolean
+    request_id?: string
+    protocol?: 'items-v2'
     messages: { role: string; content: string }[]
   },
   onEvent: (evt: StreamEvent) => void,
@@ -176,6 +182,15 @@ export async function streamChat(
     signal,
   })
   if (!res.ok || !res.body) {
+    if (res.status === 409) {
+      const payload = await res.json().catch(() => null)
+      const detail = payload?.detail
+      if (detail?.code === 'duplicate_turn') {
+        // A duplicate accepted request must never launch another model/tool run.
+        const suffix = detail.session_id ? '请打开已有会话查看执行或恢复状态。' : '请核实上次请求状态。'
+        throw new Error('该请求已经提交。' + suffix)
+      }
+    }
     throw new Error(`流式请求失败: ${res.status}`)
   }
   const reader = res.body.getReader()

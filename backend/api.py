@@ -508,6 +508,57 @@ async def document_status(
         raise HTTPException(status_code=404, detail="未找到该文档的处理记录")
     return dict(row)
 
+async def _claim_turn(body, user_info):
+    """Optional idempotency key; duplicate requests never re-run tools."""
+    if "request_id" not in body:
+        return None
+    from infra.session_events import TurnReceipt, TurnRequestConflict
+    from governance.service import get_governance
+    from governance.policy import knowledge_base
+    try:
+        request_id = uuid.UUID(str(body["request_id"]))
+    except (ValueError, TypeError, AttributeError):
+        raise HTTPException(status_code=400, detail="invalid_request_id")
+    user_id, tenant_id = user_info["user_id"], user_info["tenant_id"]
+    if user_id <= 0:
+        raise HTTPException(status_code=403, detail="authenticated_turn_required")
+    if body.get("queued_input_id") or body.get("continue_read_only"):
+        raise HTTPException(status_code=400, detail="use_existing_inbox_idempotency")
+    try:
+        service = await run_blocking(get_governance)
+        ctx = await run_blocking(service.context, tenant_id, user_id,
+                                 body.get("domain_id"), body.get("project_id", ""),
+                                 body.get("session_id", str(user_id)))
+        knowledge_base(ctx, body.get("knowledge_base_id"))
+        return await TurnReceipt.begin(user_id, tenant_id, request_id, body, ctx)
+    except TurnRequestConflict as exc:
+        raise HTTPException(status_code=409, detail={"code": exc.code, **exc.receipt}) from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail="turn_not_authorized") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="turn_scope_invalid") from exc
+
+
+def _public_turn_error(exc):
+    """Avoid serializing credential-bearing driver/HTTP exceptions to clients."""
+    from infra.graph_checkpointer import GraphCheckpointBusy
+    from infra.agent_runtime import LimitExceeded
+    if isinstance(exc, GraphCheckpointBusy):
+        return "session_busy", "该会话已有执行，请等待或恢复该轮。"
+    if isinstance(exc, PermissionError):
+        value = str(exc)
+        # Stable public policy codes are useful to a caller; arbitrary exception
+        # strings (driver DSNs, secrets, SQL, tool parameters) are not.
+        code = value if value in {"knowledge_base_outside_business_domain",
+            "agent_tool_denied","background_grant_required","resumed_rule_no_longer_authorized"} else "permission_denied"
+        return code, "当前权限或业务范围不允许该操作。"
+    if isinstance(exc, (TimeoutError, LimitExceeded)):
+        value = str(exc)
+        return (value if value in {"turn_timeout", "tool_budget", "model_budget", "agent_context_budget"} else "timeout",
+                "执行超时或超出本轮预算。")
+    return "execution_failed", "本轮执行失败，请检查执行状态后重试或恢复。"
+
+
 @router.post("/chat/orchestrate")
 async def chat_orchestrate(
     request: Request,
@@ -535,8 +586,31 @@ async def chat_orchestrate(
     if not query:
         raise HTTPException(status_code=400, detail="query 不能为空")
 
+    receipt = await _claim_turn(body, user_info) if "request_id" in body else None
     orchestrator = get_orchestrator()
     monitor = get_monitor()
+    # Non-streamed chat still records the same public journal. The existing
+    # legacy call works without an idempotency key.
+    from infra.graph_checkpointer import get_graph_checkpointer_manager
+    from infra.session_events import SessionEventJournal
+    journal = (SessionEventJournal(user_id, tenant_id)
+               if user_id > 0 and get_graph_checkpointer_manager().saver else None)
+    journal_sid = None
+    journal_run = None
+    answer_seen = False
+
+    async def capture_event(kind, data):
+        nonlocal journal_sid, journal_run, answer_seen
+        if journal is None:
+            return
+        if kind == "session" and not journal_sid and data.get("durable"):
+            sid, rid = data.get("session_id"), data.get("run_id")
+            if sid and rid and await journal.append(sid, rid, {"type":"user", "content":query}) is not None:
+                journal_sid, journal_run = sid, rid
+        if journal_sid and kind in {"session","intent","node_start","node_complete","tool_start","tool_result","answer","chart","done"}:
+            await journal.append(journal_sid, journal_run, _public_event(kind, data))
+            if kind == "answer":
+                answer_seen = True
 
     start = asyncio.get_event_loop().time()
     try:
@@ -552,6 +626,8 @@ async def chat_orchestrate(
                     tenant_id=tenant_id,
                     memory_sources=body.get("memory_sources"),
                     domain_id=body.get("domain_id"), project_id=body.get("project_id", ""),
+                    **({"request_receipt": receipt} if receipt else {}),
+                    **({"on_event": capture_event} if journal else {}),
                 )
             usage = tracker.snapshot()
             if usage["calls"] == 0 and result.get("usage_available"):
@@ -565,6 +641,14 @@ async def chat_orchestrate(
             })
         latency = (asyncio.get_event_loop().time() - start) * 1000
         release_observation = await run_blocking(runtime.observe, release, result, latency)
+        status = result.get("turn_status", "completed" if not result.get("error_info") else "failed")
+        if journal_sid:
+            if not answer_seen and result.get("final_response"):
+                await journal.append(journal_sid, journal_run, {"type":"answer","content":result["final_response"]})
+            await journal.append(journal_sid, journal_run, {"type":"finished","status":status,
+                "session_id":journal_sid,"run_id":journal_run})
+        if receipt:
+            await receipt.finish(status)
 
         return {
             "success": True,
@@ -583,10 +667,23 @@ async def chat_orchestrate(
             "latency_ms": round(latency, 2),
             "model_used": result.get("model_used", ""),
             "session_id": result.get("session_id", session_id),
+            "run_id": result.get("run_id"),
+            "turn_status": status,
+            "execution_budget": result.get("execution_budget"),
             "tenant_id": tenant_id,
             "release": release_observation.get("release", release.to_dict()),
         }
     except Exception as e:
+        if journal_sid:
+            code, message = _public_turn_error(e)
+            try:
+                await journal.append(journal_sid, journal_run, {"type":"error","code":code,"content":message})
+                await journal.append(journal_sid, journal_run, {"type":"finished","status":"failed",
+                    "session_id":journal_sid,"run_id":journal_run})
+            except Exception:
+                logger.exception("非流式执行终态记录失败")
+        if receipt:
+            await receipt.finish("failed")
         from infra.graph_checkpointer import GraphCheckpointBusy
         if isinstance(e, GraphCheckpointBusy):
             raise HTTPException(status_code=409, detail=str(e))
@@ -599,6 +696,38 @@ async def chat_orchestrate(
         logger.error(f"编排对话失败: {e}", exc_info=True)
         monitor.record("orchestrator", 0, False, tokens=0)
         raise HTTPException(status_code=500, detail=f"对话处理失败: {str(e)}")
+
+
+def _public_event(kind, data):
+    if kind == "session":
+        return {"type":"session", **data}
+    if kind == "intent":
+        return {"type":"intent", "intent":data.get("intent",""), "confidence":data.get("confidence",0.0)}
+    if kind == "node_start":
+        return {"type":"node_start", "node":data.get("node","")}
+    if kind == "node_complete":
+        node = data.get("node","")
+        payload = {"type":"node_complete", "node":node, "latency_ms":data.get("latency_ms",0)}
+        for key in ("preview","tools_called","iterations","subtasks","steps","passed","error"):
+            if key in data:
+                payload[key] = data[key]
+        if node.startswith("child:") and data.get("status") in {"success","failed","timeout","cancelled","unavailable","restored"}:
+            payload["status"] = data["status"]
+        return payload
+    if kind == "answer":
+        return {"type":"answer","content":data.get("content","")}
+    if kind == "chart":
+        return {"type":"chart","option":data.get("option",{})}
+    if kind in {"tool_start","tool_result"}:
+        return {"type":kind, **data}
+    if kind == "done":
+        return {"type":"done","latency_ms":data.get("latency_ms",0),"spans":data.get("spans",[])}
+    if kind == "error":
+        payload = {"type":"error","content":data.get("content","")}
+        if "code" in data:
+            payload["code"] = data["code"]
+        return payload
+    return None
 
 
 @router.post("/chat/orchestrate/stream")
@@ -696,22 +825,30 @@ async def _chat_stream(body, user_info):
 
     if not query:
         raise HTTPException(status_code=400, detail="query 不能为空")
+    receipt = await _claim_turn(body, user_info) if "request_id" in body else None
+    if receipt:
+        inbox_guard["request_receipt"] = receipt
+    typed = body.get("protocol") == "items-v2"
 
     async def event_generator():
-        orchestrator = get_orchestrator()
         queue = asyncio.Queue()
         final_result = {"final_response": ""}
         spans = []
-        runtime = await run_blocking(get_harness_runtime)
+        runtime = None
         release = None
+        failure = None
+        accepted_session = None
+        accepted_run = None
 
         async def on_event(event_type, data):
             await queue.put((event_type, data))
 
         async def run_orchestrator():
-            nonlocal release
+            nonlocal release, runtime, failure
             started = asyncio.get_event_loop().time()
             try:
+                orchestrator = get_orchestrator()
+                runtime = await run_blocking(get_harness_runtime)
                 async with runtime.async_request_scope(tenant_id, user_id, body.get('domain_id'),session_id,body.get('project_id','')) as selected_release:
                     release = selected_release
                     with UsageTracker() as tracker:
@@ -745,14 +882,16 @@ async def _chat_stream(body, user_info):
                 result["release"] = release.to_dict() if release else {}
                 final_result.update(result)
             except Exception as e:
-                logger.error(f"编排流式对话失败: {e}", exc_info=True)
-                if release is not None:
-                    await run_blocking(runtime.observe,
-                        release,
-                        {"error_info": str(e), "trace_id": ""},
-                        (asyncio.get_event_loop().time() - started) * 1000,
-                    )
-                await queue.put(("error", {"content": str(e)}))
+                code, message = _public_turn_error(e)
+                failure = code
+                logger.error("编排流式对话失败: %s", type(e).__name__, exc_info=True)
+                if release is not None and runtime is not None:
+                    try:
+                        await run_blocking(runtime.observe, release, {"error_info":code,"trace_id":""},
+                            (asyncio.get_event_loop().time() - started)*1000)
+                    except Exception:
+                        logger.exception("执行失败观测记录失败")
+                await queue.put(("error", {"content":message,"code":code}))
             finally:
                 await queue.put(("__done__", {}))
 
@@ -768,57 +907,19 @@ async def _chat_stream(body, user_info):
                 if event_type == "__done__":
                     break
 
-                if event_type == "intent":
-                    yield f"data: {json.dumps({'type': 'intent', 'intent': data.get('intent', ''), 'confidence': data.get('confidence', 0.0)}, ensure_ascii=False)}\n\n"
-
-                elif event_type == "session":
-                    yield f"data: {json.dumps({'type': 'session', **data}, ensure_ascii=False)}\n\n"
-
-                elif event_type == "node_start":
-                    yield f"data: {json.dumps({'type': 'node_start', 'node': data.get('node', '')}, ensure_ascii=False)}\n\n"
-
-                elif event_type == "node_complete":
-                    node = data.get("node", "")
-                    payload = {"type": "node_complete", "node": node, "latency_ms": data.get("latency_ms", 0)}
-                    if "preview" in data:
-                        payload["preview"] = data["preview"]
-                    if "tools_called" in data:
-                        payload["tools_called"] = data["tools_called"]
-                    if "iterations" in data:
-                        payload["iterations"] = data["iterations"]
-                    if node.startswith("child:") and data.get("status") in {
-                        "success", "failed", "timeout", "cancelled", "unavailable", "restored"
-                    }:
-                        payload["status"] = data["status"]
-                    if "subtasks" in data:
-                        payload["subtasks"] = data["subtasks"]
-                    if "steps" in data:
-                        payload["steps"] = data["steps"]
-                    if "passed" in data:
-                        payload["passed"] = data["passed"]
-                    if "error" in data:
-                        payload["error"] = data["error"]
-                    yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
-
+                if event_type == "session":
+                    accepted_session = data.get("session_id")
+                    accepted_run = data.get("run_id")
                 elif event_type == "answer":
                     has_streamed_answer = True
-                    yield f"data: {json.dumps({'type': 'answer', 'content': data.get('content', '')}, ensure_ascii=False)}\n\n"
-
-                elif event_type == "chart":
-                    yield f"data: {json.dumps({'type': 'chart', 'option': data.get('option', {})}, ensure_ascii=False)}\n\n"
-
-                elif event_type in {"tool_start", "tool_result"}:
-                    if event_type == "tool_result":
-                        streamed_tool_ids.add(data["call_id"])
-                    yield f"data: {json.dumps({'type': event_type, **data}, ensure_ascii=False)}\n\n"
-
-                elif event_type == "error":
-                    yield f"data: {json.dumps({'type': 'error', 'content': data.get('content', '')}, ensure_ascii=False)}\n\n"
-
+                elif event_type == "tool_result" and data.get("call_id"):
+                    streamed_tool_ids.add(data["call_id"])
                 elif event_type == "done":
-                    spans = data.get("spans", final_result.get("spans", []))
-                    latency = data.get("latency_ms", final_result.get("latency_ms", 0))
-                    yield f"data: {json.dumps({'type': 'done', 'latency_ms': latency, 'spans': spans}, ensure_ascii=False)}\n\n"
+                    data = {**data,"spans":data.get("spans",final_result.get("spans",[])),
+                            "latency_ms":data.get("latency_ms",final_result.get("latency_ms",0))}
+                payload = _public_event(event_type,data)
+                if payload is not None:
+                    yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
             # 如果 orchestrator 过程中没有流式 emit answer，则兜底分块发送
             if not has_streamed_answer:
@@ -841,7 +942,7 @@ async def _chat_stream(body, user_info):
                 yield f"data: {json.dumps({'type': 'trace', 'spans': final_result['spans']}, ensure_ascii=False)}\n\n"
 
             for tool_event in final_result.get("tool_events") or []:
-                if tool_event.get("call_id") in streamed_tool_ids:
+                if tool_event.get("restored") or tool_event.get("call_id") in streamed_tool_ids:
                     continue
                 payload = {"type": "tool_result", **{key: tool_event[key] for key in (
                     "call_id", "tool_name", "status", "duration_ms", "side_effect"
@@ -849,11 +950,21 @@ async def _chat_stream(body, user_info):
                 yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
             # 发送最终结束标记
-            yield f"data: {json.dumps({'type': 'finished', 'latency_ms': final_result.get('latency_ms', 0), 'model_used': final_result.get('model_used', ''), 'session_id': final_result.get('session_id', session_id), 'release': final_result.get('release', {})}, ensure_ascii=False)}\n\n"
+            status = ("timeout" if failure in {"timeout","turn_timeout"} else "failed") if failure else final_result.get(
+                "turn_status", "failed" if final_result.get("error_info") else "completed")
+            terminal = {"type":"finished","status":status,"accepted":bool(accepted_session and accepted_run),
+                "latency_ms":final_result.get("latency_ms",0),"model_used":final_result.get("model_used",""),
+                "session_id":accepted_session or final_result.get("session_id",session_id),
+                "run_id":accepted_run or final_result.get("run_id"),"release":final_result.get("release",{})}
+            if final_result.get("execution_budget"):
+                terminal["execution_budget"] = final_result["execution_budget"]
+            yield f"data: {json.dumps(terminal, ensure_ascii=False)}\n\n"
 
         except Exception as e:
-            logger.error(f"SSE 流异常: {e}", exc_info=True)
-            yield f"data: {json.dumps({'type': 'error', 'content': str(e)}, ensure_ascii=False)}\n\n"
+            logger.error("SSE 流异常: %s",type(e).__name__,exc_info=True)
+            code,message=_public_turn_error(e)
+            yield f"data: {json.dumps({'type':'error','content':message,'code':code},ensure_ascii=False)}\n\n"
+            yield f"data: {json.dumps({'type':'finished','status':'failed','accepted':bool(accepted_session),'session_id':accepted_session or session_id,'run_id':accepted_run},ensure_ascii=False)}\n\n"
         finally:
             if not task.done():
                 task.cancel()
@@ -863,7 +974,7 @@ async def _chat_stream(body, user_info):
     from infra.session_events import ChatStreamingResponse, SessionEventJournal
     frames = event_generator()
     if user_id > 0:
-        frames = SessionEventJournal(user_id, tenant_id).record_stream(frames, query)
+        frames = SessionEventJournal(user_id, tenant_id).record_stream(frames, query, typed=typed, receipt=receipt)
     if continuation is not None:
         from infra.turn_stream import followable_stream
         frames = followable_stream(frames, continuation, generation)
@@ -2102,6 +2213,7 @@ async def get_session_execution_status(
 @router.get("/session/{session_id}/events")
 async def replay_session_events(
     session_id: str,
+    items: bool = False,
     after: int = Query(default=0, ge=0, le=9223372036854775807),
     limit: int = Query(default=100, ge=1, le=250),
     user_info: dict = Depends(require_permission(Permission.CHAT)),
@@ -2113,6 +2225,11 @@ async def replay_session_events(
     page = await SessionEventJournal(user_info["user_id"], user_info["tenant_id"]).page(session_id, after, limit)
     if page is None:
         raise HTTPException(status_code=404, detail="会话不存在或已过期")
+    from infra.agent_runtime import project
+    if items is True:
+        page["items"] = project(session_id, page.pop("events"))
+        page["protocol"] = "items-v2"
+        page["thread_id"] = session_id
     return page
 
 
@@ -2181,11 +2298,35 @@ async def recover_session_execution(
     if not session_id:
         raise HTTPException(status_code=400, detail="session_id 不能为空")
     from infra.graph_checkpointer import GraphCheckpointBusy
+    from infra.session_events import SessionEventJournal
+    journal = SessionEventJournal(user_info["user_id"], user_info["tenant_id"]) if user_info["user_id"] > 0 else None
+    journal_failed = False
+    async def append_recovery(run_id, kind, data):
+        nonlocal journal_failed
+        if journal is None:
+            return
+        # Final response is recorded once in recovered, not appended twice as
+        # an answer. Only public progress and actual tool events enter replay.
+        if kind == "recovery_start":
+            payload = {"type":"recovery_start","status":"running"}
+        elif kind == "recovery_interrupted":
+            payload = {"type":"recovery_interrupted","status":"interrupted"}
+        elif kind in {"intent","node_start","node_complete","tool_start","tool_result"}:
+            payload = _public_event(kind,data)
+        else:
+            return
+        try:
+            if await journal.append(session_id,run_id,payload) is None:
+                journal_failed = True
+        except Exception:
+            journal_failed = True
+            logger.exception("恢复进度持久化失败")
     try:
         result = await get_orchestrator().recover_session(
             session_id,
             user_info["user_id"],
             user_info["tenant_id"],
+            on_event=append_recovery if journal is not None else None,
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
@@ -2198,19 +2339,23 @@ async def recover_session_execution(
     except Exception as exc:
         logger.exception("会话图执行恢复失败")
         raise HTTPException(status_code=500, detail="图执行恢复失败")
-    if user_info["user_id"] > 0:
-        from infra.session_events import SessionEventJournal
-        journal = SessionEventJournal(user_info["user_id"], user_info["tenant_id"])
+    if journal is not None:
         try:
-            await journal.append(session_id, result.get("recovered_run_id") or uuid.uuid4().hex, {
-                "type": "recovered", "content": result.get("final_response", "")
-            })
+            recovered_run_id = result["recovered_run_id"]
+            status = result.get("turn_status","completed")
+            if await journal.append(session_id, recovered_run_id, {
+                "type": "recovered", "content": result.get("final_response", ""), "status":status
+            }) is None:
+                journal_failed = True
         except Exception:
+            journal_failed = True
             logger.exception("会话恢复已完成，但回放事件保存失败")
     return {
         "success": True,
         "session_id": session_id,
         "recovered": True,
+        "turn_status": result.get("turn_status","completed"),
+        "event_replay_complete": not journal_failed,
         "final_response": result.get("final_response", ""),
     }
 

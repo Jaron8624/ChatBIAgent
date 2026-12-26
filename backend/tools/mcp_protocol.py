@@ -44,6 +44,36 @@ class ToolEvent:
     duration_ms: float
 
 
+class ToolCallRejected(RuntimeError):
+    """A validated runtime denied the call before handler dispatch."""
+
+
+class ToolOutcomeUncertain(RuntimeError):
+    """A non-read-only tool started; no confirmed safe outcome exists."""
+
+
+def validate_tool_arguments(arguments, schema):
+    """Reject non-JSON objects, NaN and invalid JSON schema before dispatch."""
+    if not isinstance(arguments, dict):
+        raise ValueError("invalid_tool_arguments")
+
+    def visit(v):
+        if isinstance(v, dict):
+            if not all(isinstance(k, str) for k in v):
+                raise ValueError("invalid_tool_argument_key")
+            for child in v.values():
+                visit(child)
+        elif isinstance(v, list):
+            for child in v:
+                visit(child)
+        elif not isinstance(v, (str, int, float, bool, type(None))):
+            raise ValueError("invalid_tool_argument_value")
+
+    visit(arguments)
+    json.dumps(arguments, allow_nan=False, sort_keys=True)
+    validate_json_schema(arguments, schema)
+
+
 class ExternalToolTimeout(RuntimeError):
     """Transport deadline elapsed without a confirmed result."""
 
@@ -60,6 +90,7 @@ class ToolDefinition:
     server_context: bool = False
     parallel_safe: bool = False
     plugin_tenants: tuple[str, ...] | None = None
+    approval_required: bool = False
 
 
 def _bind_query_arguments(schema, query, user_id, tenant_id):
@@ -80,8 +111,8 @@ def _bind_query_arguments(schema, query, user_id, tenant_id):
             if match:
                 arguments[key] = match.group(0)
     try:
-        validate_json_schema(arguments, schema)
-    except ValidationError:
+        validate_tool_arguments(arguments, schema)
+    except (ValidationError, ValueError, TypeError, RecursionError):
         return None
     return arguments
 
@@ -150,9 +181,19 @@ class MCPToolServer:
             return func
         return decorator
 
+    def _requires_approval(self, tool):
+        return tool.approval_required or self._approvals.required(tool.name)
+
     def _available(self, tool):
         from infra.session_inbox import background_dispatch
         from governance.context import current
+        from infra.agent_runtime import active
+        scope = active.get()
+        while scope:
+            allowed = scope.profile["tools"]
+            if "*" not in allowed and tool.name not in allowed:
+                return False
+            scope = scope.parent
         business = current()
         patterns = business.policy.get("denied_tools", ()) if business else ()
         if any(fnmatchcase(tool.name, pattern) for pattern in (*self._denied, *patterns)):
@@ -174,11 +215,11 @@ class MCPToolServer:
                         "category": t.category,
                         "side_effect": t.side_effect,
                         "parallel_safe": t.parallel_safe,
-                        "requires_approval": self._approvals.required(t.name),
+                        "requires_approval": self._requires_approval(t),
                         "registry_revision": self._tool_revisions[t.name],
                     }
                     for t in self._tools.values()
-                    if self._available(t) and (show_restricted or not self._approvals.required(t.name))
+                    if self._available(t) and (show_restricted or not self._requires_approval(t))
                 ]
             },
             "id": None,
@@ -201,6 +242,7 @@ class MCPToolServer:
                 active_span.tag("tool.category", tool.category)
                 active_span.tag("tool.side_effect", tool.side_effect)
         status = "cancelled"
+        dispatched = False
         try:
             if not tool or not self._available(tool):
                 status = "denied"
@@ -211,18 +253,33 @@ class MCPToolServer:
             if not tool.handler:
                 status = "unconfigured"
                 return self._error(-32603, "missing_tool_handler")
+            from infra.agent_runtime import active, LimitExceeded
+            scope = active.get()
+            if scope and hasattr(scope, "check_tool"):
+                try:
+                    scope.check_tool(name)
+                except (PermissionError, LimitExceeded):
+                    status = "denied"
+                    return self._error(-32015, "tool_budget_or_role_denied")
             if not isinstance(arguments, dict):
                 status = "invalid"
                 return self._error(-32602, "invalid_tool_arguments")
             arguments = deepcopy(arguments)
             if name in {"search_knowledge_base", "get_memory"} and not tool.server_context:
                 from core.context_store import require_tool_identity
-                owner, tenant, _ = require_tool_identity()
+                try:
+                    owner, tenant, _ = require_tool_identity()
+                except PermissionError:
+                    status = "denied"
+                    return self._error(-32015, "tool_identity_denied")
                 arguments = dict(arguments)
                 arguments.update(user_id=owner, tenant_id=tenant)
             try:
-                validate_json_schema(arguments, tool.input_schema)
-            except ValidationError:
+                validate_tool_arguments(arguments, tool.input_schema)
+                # JSON schemas may legally allow additional properties; the
+                # actual Python contract must also accept the arguments.
+                inspect.signature(tool.handler).bind(**arguments)
+            except (ValidationError, ValueError, TypeError, RecursionError):
                 status = "invalid"
                 return self._error(-32602, "invalid_tool_arguments")
 
@@ -234,15 +291,15 @@ class MCPToolServer:
             if self._tool_revisions.get(name) != revision or not self._available(tool):
                 status = "stale"
                 return self._error(-32010, "tool_registration_changed")
-            if approval_token is not None and not self._approvals.required(name):
+            if approval_token is not None and not self._requires_approval(tool):
                 status = "denied"
                 return self._error(-32013, "invalid_or_expired_approval")
-            if self._approvals.required(name):
+            if self._requires_approval(tool):
                 status = "denied"
                 if not reviewer:
                     return self._error(-32012, "approval_required")
                 contract = [tool.input_schema, tool.description, tool.category, tool.side_effect,
-                            tool.plugin_tenants, self._denied, self._approvals.patterns]
+                            tool.plugin_tenants, tool.approval_required, self._denied, self._approvals.patterns]
                 async with asyncio.timeout(10):
                     accepted, ticket = await self._approvals.check(
                         reviewer, name, revision, arguments, approval_token, contract
@@ -260,14 +317,35 @@ class MCPToolServer:
 
             # Cancelling a waiter cannot undo writes or kill a worker thread.
             # Never retry an uncertain side effect.
-            async with asyncio.timeout(self._timeout) as deadline:
-                if asyncio.iscoroutinefunction(tool.handler):
-                    result = await tool.handler(**arguments)
-                else:
-                    from infra.async_io import run_tool
-                    result = await run_tool(tool.handler, **arguments)
-                    if inspect.isawaitable(result):
-                        result = await result
+            from infra.agent_runtime import tool_execution, reserve_tool
+            # Authorize and persist the budget admission before handler code is
+            # allowed to execute; this can fail without any side effect.
+            try:
+                await reserve_tool(name)
+            except (PermissionError, LimitExceeded):
+                status = "denied"
+                return self._error(-32015, "tool_budget_or_role_denied")
+            if self._tool_revisions.get(name) != revision or not self._available(tool):
+                status = "stale"
+                return self._error(-32010, "tool_registration_changed")
+            timeout = self._timeout
+            cursor = scope
+            while cursor:
+                timeout = 0 if cursor.closed else min(timeout, cursor.remaining())
+                cursor = cursor.parent
+            if timeout <= 0:
+                status = "denied"
+                return self._error(-32015, "tool_budget_or_role_denied")
+            with tool_execution(name, tool.side_effect, admitted=True):
+                dispatched = True
+                async with asyncio.timeout(timeout) as deadline:
+                    if asyncio.iscoroutinefunction(tool.handler):
+                        result = await tool.handler(**arguments)
+                    else:
+                        from infra.async_io import run_tool
+                        result = await run_tool(tool.handler, **arguments)
+                        if inspect.isawaitable(result):
+                            result = await result
             if deadline.expired():
                 raise TimeoutError
             structured = result
@@ -280,12 +358,15 @@ class MCPToolServer:
                 bool(structured.get("error")) or structured.get("ok") is False
                 or structured.get("isError") is True or structured.get("success") is False
             )
-            status = "error" if is_error else "success"
+            # Failure returned after mutation is ambiguous unless the tool is
+            # explicitly read-only. Never label it a successfully completed call.
+            status = ("error" if tool.side_effect == "read_only" else "uncertain") if is_error else "success"
 
             return {
                 "jsonrpc": "2.0",
                 "result": {
                     "isError": is_error,
+                    "outcome_uncertain": is_error and tool.side_effect != "read_only",
                     "content": [
                         {"type": "text", "text": str(result) if result is not None else ""}
                     ]
@@ -293,12 +374,19 @@ class MCPToolServer:
                 "id": None,
             }
         except (TimeoutError, ExternalToolTimeout):
-            status = "timeout" if tool and tool.side_effect == "read_only" else "uncertain"
+            if not dispatched:
+                status = "denied"
+                return self._error(-32015, "tool_preflight_timeout")
+            status = "timeout" if tool.side_effect == "read_only" else "uncertain"
             return self._error(-32011, "tool_" + status)
         except Exception as exc:
-            status = "failed"
-            logger.warning("MCP handler failed (%s)", type(exc).__name__)
-            return self._error(-32603, "tool_execution_failed")
+            logger.warning("MCP call failed (%s)", type(exc).__name__)
+            if not dispatched:
+                status = "denied"
+                return self._error(-32015, "tool_preflight_failed")
+            status = "failed" if tool.side_effect == "read_only" else "uncertain"
+            return self._error(-32603 if status == "failed" else -32011,
+                               "tool_execution_failed" if status == "failed" else "tool_uncertain")
         finally:
             if active_span:
                 active_span.tag("tool.outcome", status)
@@ -346,10 +434,18 @@ class MCPToolClient:
         if hasattr(self, "_local_server"):
             result = await self._local_server.call_tool(name, arguments, expected_revision=expected_revision)
             if "error" in result:
-                raise Exception(result["error"]["message"])
+                message = result["error"]["message"]
+                if message == "tool_uncertain":
+                    raise ToolOutcomeUncertain(message)
+                if (result["error"]["code"] in {-32601, -32602, -32010, -32012, -32013, -32014, -32015}
+                        or message == "missing_tool_handler"):
+                    raise ToolCallRejected(message)
+                raise RuntimeError(message)
             contents = result.get("result", {}).get("content", [])
             texts = [c.get("text", "") for c in contents if c.get("type") == "text"]
             if result.get("result", {}).get("isError"):
+                if result["result"].get("outcome_uncertain"):
+                    raise ToolOutcomeUncertain("tool_uncertain")
                 raise RuntimeError("\n".join(texts))
             return "\n".join(texts)
         raise Exception("No MCP server connected")
@@ -545,6 +641,11 @@ class MCPToolRouter:
                 if name in {"execute_sql", "execute_sql_guarded"}:
                     event["result"] = result
                 return event, f"{name}: {result}"
+            except ToolOutcomeUncertain:
+                event.update(status="uncertain", result_summary="ToolOutcomeUncertain")
+                self.last_tool_events.append(event)
+                from core.react_agent import ToolExecutionUncertain
+                raise ToolExecutionUncertain("外部工具副作用未确认，停止后续调用")
             except Exception as exc:
                 logger.warning("MCP tool failed %s (%s)", name, type(exc).__name__)
                 event.update(status="error", result_summary=type(exc).__name__)
@@ -745,6 +846,7 @@ class MCPServerPool:
                     side_effect="read_only" if plugin and tool_name in plugin.parallel_reads else "unknown",
                     parallel_safe=bool(plugin and tool_name in plugin.parallel_reads),
                     plugin_tenants=plugin.tenants if plugin else None,
+                    approval_required=not bool(plugin and tool_name in plugin.parallel_reads),
                 ))
             logger.info(
                 f"外部 MCP Server [{name}] 的 {len(tools)} 个工具已注册到本地 Server"

@@ -31,6 +31,7 @@ class ValidationResult:
     warnings: List[str] = field(default_factory=list)
     repaired: bool = False
     repair_history: List[str] = field(default_factory=list)
+    execution_events: List[Dict[str, Any]] = field(default_factory=list)
 
     def to_json(self) -> str:
         return json.dumps({
@@ -237,7 +238,7 @@ class SQLGuardPipeline:
         self.repair_agent = SQLSelfRepairAgent() if max_repair_rounds > 0 else None
         self.max_repair_rounds = max_repair_rounds
 
-    async def run(self, sql: str, query: str = "") -> ValidationResult:
+    async def run(self, sql: str, query: str = "", *, on_tool_event=None, admitted=False) -> ValidationResult:
         from infra.async_io import run_tool
         result = ValidationResult(ok=False, sql=sql)
         current_sql = sql.strip().rstrip(";")
@@ -256,11 +257,42 @@ class SQLGuardPipeline:
                 return result
 
             # 2. 执行
-            raw = await run_tool(execute_sql, current_sql)
+            # Each physical attempt is admitted and durably budgeted before
+            # the executor. A sequence may already own the single-attempt gate.
+            import time
+            import uuid
+            from infra.agent_runtime import reserve_tool, tool_execution
+            if admitted and self.max_repair_rounds:
+                raise ValueError("pre-admission requires a single guarded attempt")
+            if not admitted:
+                await reserve_tool("execute_sql")
+            event = {"tool_name": "execute_sql", "call_id": uuid.uuid4().hex,
+                     "side_effect": "read_only"}
+            evidence = {**event, "tool_type": "business", "arguments": {"sql": current_sql}}
+            if on_tool_event:
+                await on_tool_event("tool_start", event)
+            started = time.monotonic()
+            status = "failed"
+            payload = None
             try:
-                payload = json.loads(raw)
-            except json.JSONDecodeError:
-                result.repair_history.append(f"[round {round_no}] 执行返回非 JSON")
+                with tool_execution("execute_sql", "read_only", admitted=True):
+                    raw = await run_tool(execute_sql, current_sql)
+                try:
+                    decoded = json.loads(raw)
+                    if isinstance(decoded, dict) and ("error" in decoded or
+                            (isinstance(decoded.get("columns"), list) and isinstance(decoded.get("rows"), list))):
+                        payload = decoded
+                        if "error" not in payload:
+                            status = "success"
+                except (TypeError, ValueError):
+                    pass
+            finally:
+                evidence.update(status=status, duration_ms=(time.monotonic()-started)*1000)
+                result.execution_events.append(evidence)
+                if on_tool_event:
+                    await on_tool_event("tool_result", {**event, "status": status, "duration_ms": evidence["duration_ms"]})
+            if payload is None:
+                result.repair_history.append(f"[round {round_no}] 执行返回无效 JSON 或缺失结果字段")
                 return result
 
             if "error" in payload:

@@ -159,6 +159,34 @@ class GovernanceService:
             {"tenant": tenant, "user": user, "role": role},
         )
 
+    def _bind_session(self, rid, tenant, binding):
+        """Insert the immutable session binding once; accept only the same winner.
+
+        Parallel requests may observe no prior binding. Keep the generic versioned
+        put() CAS semantics untouched: only this create-once identity binding is
+        idempotent. A competing domain/project is rejected, never overwritten.
+        """
+        if self.engine.dialect.name == "postgresql":
+            from sqlalchemy.dialects.postgresql import insert as dialect_insert
+        elif self.engine.dialect.name == "sqlite":
+            from sqlalchemy.dialects.sqlite import insert as dialect_insert
+        else:
+            raise RuntimeError("unsupported_governance_database")
+        with self.engine.begin() as conn:
+            inserted = conn.execute(
+                dialect_insert(records).values(
+                    id=rid, tenant=tenant, domain="*", kind="session",
+                    version=1, payload=binding, updated_at=utc_now(),
+                ).on_conflict_do_nothing(index_elements=[records.c.id])
+                .returning(records.c.id)
+            ).scalar_one_or_none()
+            if inserted is not None:
+                return
+            existing = self.get(rid, tenant, "*", conn=conn)
+            if (not existing or existing["kind"] != "session"
+                    or existing["payload"] != binding):
+                raise PermissionError("session_business_domain_is_immutable")
+
     def context(self, tenant, uid, domain=None, project="", session_id=""):
         if not isinstance(tenant, str) or not tenant.strip():
             raise ValueError("invalid_business_tenant")
@@ -187,12 +215,12 @@ class GovernanceService:
         # A session cannot be reused in another domain after it has been bound.
         if uid > 0 and session_id:
             rid = self.key(tenant, "*", "session", [uid, session_id])
-            old = self.get(rid, tenant, "*")
             binding = {"domain": domain, "project": project, "user_id": uid}
-            if old and old["payload"] != binding:
-                raise PermissionError("session_business_domain_is_immutable")
-            if not old:
-                self.put(rid, tenant, "*", "session", binding)
+            if existing:
+                if existing["kind"] != "session" or existing["payload"] != binding:
+                    raise PermissionError("session_business_domain_is_immutable")
+            else:
+                self._bind_session(rid, tenant, binding)
         return BusinessContext(
             tenant,
             uid,

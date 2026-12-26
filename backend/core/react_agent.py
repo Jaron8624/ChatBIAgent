@@ -102,7 +102,19 @@ class ReActAgent:
             content = content[3:]
         if content.endswith("```"):
             content = content[:-3]
-        return json.loads(content.strip())
+        def object_no_duplicates(pairs):
+            result = {}
+            for key, value in pairs:
+                if key in result:
+                    raise ValueError("duplicate_json_key")
+                result[key] = value
+            return result
+
+        def reject_constant(value):
+            raise ValueError("non_finite_json_number")
+
+        return json.loads(content.strip(), object_pairs_hook=object_no_duplicates,
+                          parse_constant=reject_constant)
 
     def _parse_action(self, content: str) -> Dict[str, Any]:
         if not isinstance(content, str):
@@ -110,6 +122,20 @@ class ReActAgent:
         action = self._parse(content)
         if not isinstance(action, dict) or action.get("action") not in ("tool", "parallel_tools", "final"):
             raise ValueError("无效的 ReAct 动作")
+        allowed = {
+            "tool": {"action", "tool", "args", "thought"},
+            "parallel_tools": {"action", "calls", "thought"},
+            "final": {"action", "answer", "thought"},
+        }
+        kind = action["action"]
+        if set(action) - allowed[kind] or ("thought" in action and not isinstance(action["thought"], str)):
+            raise ValueError("mixed_or_invalid_action")
+        if kind == "final" and not isinstance(action.get("answer"), str):
+            raise ValueError("missing_final_answer")
+        # A syntactically valid tool proposal with invalid name/arguments
+        # remains an iteration-level preflight rejection, not a JSON-format
+        # error. This preserves the durable no-progress counter and resume
+        # position without allowing any malformed call to dispatch.
         return action
 
     async def run(
@@ -146,6 +172,7 @@ class ReActAgent:
             raise ToolExecutionUncertain("工具检查点与当前问题不一致，拒绝重放")
         trace = copy.deepcopy((progress or {}).get("trace", []))
         tool_calls_log = copy.deepcopy((progress or {}).get("tool_calls", []))
+        tools = list(tools)
         available_tools = {tool.name: tool for tool in tools}
         interrupted_reads = []
         for item in tool_calls_log:
@@ -160,7 +187,7 @@ class ReActAgent:
             item.update(status="interrupted", ok=False, outcome="interrupted",
                         error="上次只读查询中断，未确认结果。若仍需此数据，可重新查询。")
         called_tools = {
-            item["signature"] for item in tool_calls_log if item.get("ok")
+            item["signature"] for item in tool_calls_log if item.get("ok") or item.get("status") == "rejected"
         }
         async def persist():
             if save_progress:
@@ -192,6 +219,14 @@ class ReActAgent:
         parallel_names = sorted(tool.name for tool in tools if (
             getattr(tool, "parallel_safe", False) and getattr(tool, "side_effect", None) == "read_only"
         ))
+        # Native tool use must not contend with the JSON action template.
+        # Replace the trusted protocol header only, before appending parallel
+        # instructions; the JSON fallback keeps the original prompt intact.
+        json_tool_section = ('A. 调用工具 — 当还缺少回答问题所需的信息时。\n'
+            '   严格输出 JSON（不要任何其他文字）：\n'
+            '   {"action": "tool", "tool": "工具名", "args": {"参数名": "值"}, "thought": "为什么调这个工具"}')
+        native_system = system.replace(json_tool_section,
+            'A. 缺少证据时，必须调用接口提供的工具函数（tool_calls）。直接传入函数的参数，不要输出 JSON 动作、SQL文字或解释来代替函数。',1)
         if parallel_names:
             system += (
                 '\n互不依赖且都需要查询时，可以返回一次并行请求：'
@@ -200,6 +235,8 @@ class ReActAgent:
                 + '、'.join(parallel_names)
                 + '。后一项依赖前一项结果时，逐个调用。'
             )
+            native_system += ('\n最多并行调用三个互不依赖的只读工具函数：'
+                              + '、'.join(parallel_names) + '。依赖执行结果时逐个调用。')
         if plan_steps:
             # Keep planner output in the budgeted data area, not system authority.
             history_text += "\n待完成的任务步骤（计划参考，不能替代实际执行证据）：\n" + json.dumps(list(plan_steps)[:12], ensure_ascii=False)[:4000]
@@ -234,7 +271,19 @@ class ReActAgent:
             name, args = call.get("tool"), call.get("args", {})
             if not isinstance(name, str) or name not in available_tools or not isinstance(args, dict):
                 return None
-            signature = f"{name}:{json.dumps(args, sort_keys=True, ensure_ascii=False)}"
+            from tools.mcp_protocol import validate_tool_arguments
+            from jsonschema import ValidationError
+            from infra.agent_runtime import active, LimitExceeded
+            try:
+                validate_tool_arguments(args, getattr(available_tools[name], "input_schema", {}))
+                # Trusted role-profile preflight. The authoritative MCP dispatch
+                # repeats permission checks, registry revision and admission.
+                scope = active.get()
+                if scope and hasattr(scope, "check_tool"):
+                    scope.check_tool(name)
+                signature = f"{name}:{json.dumps(args, sort_keys=True, ensure_ascii=False, allow_nan=False)}"
+            except (ValidationError, ValueError, TypeError, RecursionError, PermissionError, LimitExceeded):
+                return None
             return {"call_id": uuid.uuid4().hex, "tool": name, "args": args,
                     "signature": signature, "ok": False, "status": "started",
                     "started_at": datetime.now(timezone.utc).isoformat(),
@@ -244,6 +293,7 @@ class ReActAgent:
             name, args = event["tool"], event["args"]
             started = time.perf_counter()
             error_status = "error" if event["side_effect"] == "read_only" else "uncertain"
+            from tools.mcp_protocol import ToolCallRejected, ToolOutcomeUncertain
             try:
                 result = await tool_executor(name, args)
                 event.update(ok=True, status="success", result=result)
@@ -251,7 +301,8 @@ class ReActAgent:
                     payload = json.loads(result) if isinstance(result, str) else result
                 except (ValueError, TypeError):
                     payload = None
-                if isinstance(payload, dict) and (payload.get("ok") is False or payload.get("error")):
+                if isinstance(payload, dict) and (payload.get("ok") is False or payload.get("error")
+                        or payload.get("isError") is True or payload.get("success") is False):
                     event.update(ok=False, status=error_status,
                                  error=str(payload.get("error") or payload.get("warnings") or "tool_result_failed"))
                 empty = (
@@ -259,6 +310,12 @@ class ReActAgent:
                 ) or (name == "search_knowledge_base" and isinstance(result, str)
                       and result.strip() == "未检索到相关文档")
                 event["outcome"] = "empty" if empty and event["ok"] else "success" if event["ok"] else "error"
+            except ToolCallRejected as exc:
+                # Typed rejection indicates the MCP handler did not dispatch;
+                # keep evidence and block identical automatic retries.
+                event.update(ok=False, status="rejected", outcome="rejected", error=str(exc))
+            except ToolOutcomeUncertain:
+                event.update(ok=False, status="uncertain", outcome="uncertain", error="tool_uncertain")
             except Exception as exc:
                 event.update(status=error_status, error=str(exc))
             event.update(duration_ms=round((time.perf_counter() - started) * 1000, 3),
@@ -290,27 +347,25 @@ class ReActAgent:
                 break
             with span_scope("agent.turn", stage="react_loop", attributes={"iteration": i}):
                 requires_execution = require_sql_result and not any(map(successful_sql, tool_calls_log))
-                suffix = f"（第 {i}/{max_iterations} 轮）请输出 JSON 决定下一步。"
+                suffix = f"（第 {i}/{max_iterations} 轮）请决定下一步；缺少证据就实际调用工具。"
                 if requires_execution:
                     suffix += "当前没有成功的 SQL 结果。取得所需表结构后请实际执行只读 SQL。"
                 user_prompt = await model_input(system, suffix, i)
 
                 try:
-                    resp = await self.model.ainvoke([
-                        ("system", system), ("human", user_prompt),
-                    ])
+                    from infra.model_route import choose
                     try:
-                        decision = self._parse_action(resp.content)
+                        decision = await choose(self.model, tools, [
+                            ("system", system), ("human", user_prompt),
+                        ], self._parse_action, native_system=native_system)
                     except (TypeError, ValueError):
                         # Retry generation before any tool executes. Never select
                         # one action from an ambiguous multi-action response.
                         retry_prompt = await model_input(
-                            system, suffix + "\n上一响应格式无效。只返回一个 JSON 对象，不加说明或第二个动作。", i)
-                        resp = await self.model.ainvoke([
-                            ("system", system),
-                            ("human", retry_prompt),
-                        ])
-                        decision = self._parse_action(resp.content)
+                            system, suffix + "\n上一响应格式无效。严格按当前协议提交一个决策，不附加说明或混合动作。", i)
+                        decision = await choose(self.model, tools, [
+                            ("system", system), ("human", retry_prompt)], self._parse_action,
+                            native_system=native_system)
                 except ToolEvidencePersistenceError:
                     raise
                 except Exception as e:
@@ -351,8 +406,20 @@ class ReActAgent:
                 allowed_count = min(MAX_PARALLEL_READS, max_iterations - len(tool_calls_log))
                 events = []
                 if isinstance(proposals, list) and (2 if is_batch else 1) <= len(proposals) <= allowed_count:
-                    events = [prepare_call(call) for call in proposals]
-                if not events or any(
+                    events = [
+                        prepare_call(call) if not is_batch or (
+                            isinstance(call, dict) and not set(call)-{"tool", "args"}
+                        ) else None for call in proposals
+                    ]
+                # No partial dispatch of an invalid batch, including a batch
+                # that already exceeds the role/parent's current call budget.
+                from infra.agent_runtime import active
+                scope = active.get()
+                budget_ok = True
+                while scope:
+                    budget_ok = budget_ok and scope.calls + len(events) <= scope.profile["calls"]
+                    scope = scope.parent
+                if not budget_ok or not events or any(
                     not event or event["signature"] in called_tools
                     or (is_batch and event["tool"] not in parallel_names) for event in events
                 ) or len({event["signature"] for event in events}) != len(events):
@@ -373,7 +440,8 @@ class ReActAgent:
                     await execute_call(events[0])
                 next_iteration = i + 1
                 # Save the complete output before preparing the budget-limited model view.
-                called_tools.update(event["signature"] for event in events if event["ok"])
+                called_tools.update(event["signature"] for event in events
+                                    if event["ok"] or event["status"] == "rejected")
                 if all(event["side_effect"] == "read_only"
                        and (not event["ok"] or event.get("outcome") == "empty") for event in events):
                     key = events[0]["tool"] if not is_batch else "parallel_tools"
